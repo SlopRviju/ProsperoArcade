@@ -10,6 +10,7 @@
 #pragma once
 
 #include "ps5log.h"
+#include "ps5video.h"
 
 #include "modules/lib/osdobj_common.h"
 
@@ -22,8 +23,6 @@
 //  Defines
 //============================================================
 
-#define PS5OPTION_VIDEOWIDTH    "ps5_width"
-#define PS5OPTION_VIDEOHEIGHT   "ps5_height"
 #define PS5OPTION_FRONTEND      "ps5_frontend"
 #define PS5OPTION_ARTWORK       "ps5_artwork"
 
@@ -33,15 +32,14 @@
 //============================================================
 
 class ps5_text_input;
-class ps5_video;
 
 class ps5_options : public osd_options
 {
 public:
 	ps5_options();
 
-	int video_width() const { return int_value(PS5OPTION_VIDEOWIDTH); }
-	int video_height() const { return int_value(PS5OPTION_VIDEOHEIGHT); }
+	ps5_video_settings video() const { return ps5_video_settings::parse(value(PS5OPTION_RESOLUTION), value(PS5OPTION_FILTER)); }
+	bool italian() const;
 	bool frontend() const { return bool_value(PS5OPTION_FRONTEND); }
 	bool artwork() const { return bool_value(PS5OPTION_ARTWORK); }
 
@@ -70,6 +68,7 @@ public:
 
 	virtual bool video_init() override;
 	virtual void video_exit() override;
+	virtual std::vector<ui::menu_item> get_slider_list() override;
 
 	virtual void process_events() override { }
 	virtual bool has_focus() const override { return true; }
@@ -78,6 +77,7 @@ public:
 
 private:
 	virtual void osd_exit() override;
+	void save_video_settings();
 
 	ps5_options &m_options;
 	std::unique_ptr<ps5_video> m_video;
@@ -94,6 +94,9 @@ void ps5_notify(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 // MAME home directory selected at startup (roms, cfg, nvram...)
 const std::string &ps5_home_directory();
+
+// writes the video settings to mame.ini
+void ps5_save_video_settings(ps5_video_settings const &settings);
 
 
 //============================================================

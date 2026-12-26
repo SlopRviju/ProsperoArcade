@@ -3,7 +3,7 @@
 // Draws the frontend's screens on a PC with the console's own code.
 //
 //     tools/make_font.py ~/ps5/mame /tmp
-//     clang++ -std=c++20 -O2 -I /tmp -I src/osd/ps5 -I ~/ps5/mame/3rdparty tools/preview/preview.cpp src/osd/ps5/ps5ui.cpp src/osd/ps5/ps5draw.cpp src/osd/ps5/ps5catalog.cpp -o preview
+//     clang++ -std=c++20 -O2 -I /tmp -I src/osd/ps5 -I ~/ps5/mame/3rdparty tools/preview/preview.cpp src/osd/ps5/ps5ui.cpp src/osd/ps5/ps5draw.cpp src/osd/ps5/ps5settings.cpp src/osd/ps5/ps5catalog.cpp -lpthread -o preview
 //     ./preview <output folder> [<pictures folder> [<systems>]]
 //
 // Pictures are <rom>.rgba files: width and height as 32-bit integers, then the
@@ -12,6 +12,9 @@
 // source file, then 0 or 1 for: home, working, vertical, clone, save states.
 
 #include "ps5catalog.h"
+#include "ps5ini.h"
+#include "ps5settings.h"
+#include "ps5pool.h"
 #include "ps5ui.h"
 
 #include <algorithm>
@@ -358,6 +361,79 @@ int main(int argc, char *argv[])
 		q.settle();
 		save(again, out + "/nothing.ppm");
 	}
+	{
+		front_ui ui(cards, true);
+		ui.set_games(FEW, {});
+		player p{ ui };
+		p.idle(700);
+		p.tap(front_ui::RIGHT);
+		check(ui.browsing(), "without settings right does nothing");
+		ui.set_settings({
+				{ "Risoluzione", { "1080p", "4K" }, { "Immagine a 1920x1080.", "Immagine a 3840x2160: scritte e bordi pi\u00f9 nitidi." }, 1 },
+				{ "Aspetto", { "Nitido", "Morbido", "Arrotondato" }, { "Pixel quadrati.", "Sfuma i pixel.", "Arrotonda i contorni disegnati a mano, poi li sfuma: per i giochi a sprite." }, 0 } });
+		p.ui.update(front_ui::RIGHT, p.now += 16);
+		p.hold(front_ui::RIGHT, 1500);
+		check(!ui.browsing() && (ui.settings()[0].value == 1), "right opens the settings, and holding it changes none");
+		p.tap(front_ui::LEFT);
+		check(ui.settings()[0].value == 0, "left changes one");
+		p.tap(front_ui::LEFT);
+		p.tap(front_ui::DOWN);
+		p.tap(front_ui::CROSS);
+		p.tap(front_ui::RIGHT);
+		check((ui.settings()[0].value == 1) && (ui.settings()[1].value == 2), "each has its own value");
+		p.settle();
+		save(ui, out + "/settings.ppm");
+		p.tap(front_ui::RIGHT);
+		check(ui.settings()[1].value == 0, "after the last comes the first");
+		p.tap(front_ui::CIRCLE);
+		check(ui.browsing(), "circle closes them");
+		p.settle();
+		save(ui, out + "/footer.ppm");
+	}
+	{
+		ps5_ini_values const values{ { "ps5_resolution", "4k" }, { "ps5_filter", "smooth" } };
+		std::string const text = "# comment\r\nps5_resolution   1080p\r\n\n  ps5_resolution 720\nps5_resolution_x 1\nskip_gameinfo 1";
+		std::string const changed = ps5_change_ini(text, values);
+		check(changed == "# comment\r\nps5_resolution            4k\n\nps5_resolution_x 1\nskip_gameinfo 1\nps5_filter                smooth\n", "settings are changed in place, or added");
+		check(ps5_change_ini(changed, values) == changed, "and only once");
+		check(ps5_change_ini("", values) == "ps5_resolution            4k\nps5_filter                smooth\n", "a new file has only them");
+		check((ps5_ini_value(text, "ps5_resolution") == "720") && ps5_ini_value(text, "ps5_filter").empty() && (ps5_ini_value("a \"b c\" # d\r\n#a e", "a") == "b c"), "and are read as MAME reads them");
+		ps5_video_settings video = ps5_video_settings::from_ini("PS5_x 1\n");
+		check(video.uhd && (video.filter == ps5_filter::SHARP), "without them there are the defaults");
+		for (bool const uhd : { false, true })
+			for (unsigned i = 0; i < unsigned(ps5_filter::COUNT); i++)
+			{
+				video.uhd = uhd;
+				video.filter = ps5_filter(i);
+				check((ps5_video_settings::from_ini(video.change_ini(text)) == video) && (ps5_video_settings::from_panel(video.panel(true)) == video), (std::string("there and back: ") + video.resolution_name() + ", " + video.filter_name()).c_str());
+			}
+	}
+	{
+		// with threads and without, through a change of game and every panel
+		constexpr int W4 = 3840, H4 = 2160;
+		ps5_pool pool(6);
+		front_ui alone(cards, true), shared(cards, true);
+		shared.set_pool(&pool);
+		player p{ alone }, q{ shared };
+		std::vector<std::uint32_t> a(std::size_t(W4) * H4), b(a.size());
+		bool same = true;
+		for (front_ui *const ui : { &alone, &shared })
+		{
+			ui->set_games(varied(), {});
+			ui->set_settings({ { "A", { "B" }, { "C" }, 0 } });
+		}
+		for (unsigned const key : { 0U, unsigned(front_ui::DOWN), 0U, unsigned(front_ui::LEFT), unsigned(front_ui::CROSS), unsigned(front_ui::CIRCLE), unsigned(front_ui::CIRCLE), unsigned(front_ui::RIGHT), unsigned(front_ui::CIRCLE), unsigned(front_ui::TRIANGLE) })
+		{
+			p.tap(key);
+			q.tap(key);
+			p.idle(120);
+			q.idle(120);
+			alone.draw(a.data(), W4, H4);
+			shared.draw(b.data(), W4, H4);
+			same = same && (a == b);
+		}
+		check(same, "several threads draw the same as one, in 4K");
+	}
 	if (argc > 3)
 	{
 		std::vector<front_game> const games = real(argv[3]);
@@ -405,21 +481,28 @@ int main(int argc, char *argv[])
 	}
 	if (argc > 3)
 	{
-		front_ui ui(cards, true);
-		ui.set_games(FEW, {});
-		std::vector<std::uint32_t> frame(std::size_t(WIDTH) * HEIGHT);
-		std::uint64_t now = 1000;
-		std::vector<double> times;
-		for (int i = 0; i < 240; i++)
-		{
-			auto const start = std::chrono::steady_clock::now();
-			ui.update((i % 60 == 30) ? front_ui::DOWN : 0, now += 16);
-			ui.draw(frame.data(), WIDTH, HEIGHT);
-			double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-			times.push_back(ms);
-		}
-		std::sort(times.begin(), times.end());
-		std::printf("frame: %.1f ms typical, %.1f ms while fading (90%%), %.1f ms at worst\n", times[120], times[216], times.back());
+		ps5_pool pool(6);
+		for (int const height : { 1080, 2160 })
+			for (bool const threads : { false, true })
+			{
+				front_ui ui(cards, true);
+				ui.set_games(FEW, {});
+				if (threads)
+					ui.set_pool(&pool);
+				int const width = height * 16 / 9;
+				std::vector<std::uint32_t> frame(std::size_t(width) * height);
+				std::uint64_t now = 1000;
+				std::vector<double> times;
+				for (int i = 0; i < 240; i++)
+				{
+					auto const start = std::chrono::steady_clock::now();
+					ui.update((i % 60 == 30) ? front_ui::DOWN : 0, now += 16);
+					ui.draw(frame.data(), width, height);
+					times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+				}
+				std::sort(times.begin(), times.end());
+				std::printf("%dp, %s: %.1f ms typical, %.1f ms while fading (90%%), %.1f ms at worst\n", height, threads ? "six threads" : "one thread", times[120], times[216], times.back());
+			}
 	}
 	return s_failures ? 1 : 0;
 }

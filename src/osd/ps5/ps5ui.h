@@ -15,9 +15,11 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 
@@ -97,6 +99,16 @@ public:
 };
 
 
+// something to choose in the settings panel, already in the user's language
+struct front_setting
+{
+	std::string name;
+	std::vector<std::string> values;
+	std::vector<std::string> notes;     // what each value does
+	unsigned value = 0;
+};
+
+
 // what changes between ProsperoArcade's own list, which is all there is, and one
 // of the lists of the standalone frontend
 struct front_style
@@ -115,6 +127,7 @@ struct front_style
 
 
 namespace front_draw { class canvas; }  // ps5draw.h
+class ps5_pool;                         // ps5pool.h
 
 class front_ui
 {
@@ -144,6 +157,15 @@ public:
 	std::string filters() const;
 	void set_filters(std::string_view text);
 
+	// the panel RIGHT opens; without settings there is none
+	void set_settings(std::vector<front_setting> settings, std::string owner = std::string())
+	{
+		m_settings = std::move(settings);
+		m_settings_owner = std::move(owner);
+		m_setting_row = 0;
+	}
+	std::vector<front_setting> const &settings() const { return m_settings; }
+
 	// a message box, closed by any face button
 	void show_message(std::string title, std::string text);
 
@@ -152,6 +174,9 @@ public:
 
 	// after an absence: buttons must be released before they count
 	void resume() { m_held = ~0U; }
+
+	// threads to draw with; without them draw() does it all by itself
+	void set_pool(ps5_pool *pool) { m_pool = pool; }
 
 	// a width x height frame, 16:9
 	void draw(std::uint32_t *frame, int width, int height, bool launching = false);
@@ -166,7 +191,7 @@ public:
 	bool browsing() const { return m_mode == mode::LIST; }
 
 private:
-	enum class mode { LIST, SEARCH, FILTERS, CHOICES, CONFIRM_LAUNCH, CONFIRM_EXIT, MESSAGE };
+	enum class mode { LIST, SEARCH, FILTERS, CHOICES, SETTINGS, CONFIRM_LAUNCH, CONFIRM_EXIT, MESSAGE };
 
 	// one value a filter can have; an empty one lets everything through
 	struct choice
@@ -196,12 +221,15 @@ private:
 	void select_choice(int index);
 	void update_filters(unsigned pressed);
 	void update_choices(unsigned pressed);
+	void update_settings(unsigned pressed);
 	void select(int index);
 	void jump_letter(int direction);
 	unsigned key_presses(unsigned held, std::uint64_t now);
 	void update_list(unsigned pressed, action &result);
 	void update_search(unsigned pressed);
 
+	void share(int height, std::function<void (int top, int bottom)> const &work) const;
+	void paint(front_draw::canvas &out, front_card const &card, bool launching) const;
 	void paint_scene(int width, int height);
 	void update_backdrop(int width, int height, front_card const &card);
 	std::uint32_t accent() const;
@@ -211,9 +239,11 @@ private:
 	void draw_footer(front_draw::canvas &out) const;
 	void draw_search(front_draw::canvas &out) const;
 	void draw_filters(front_draw::canvas &out) const;
+	void draw_settings(front_draw::canvas &out) const;
 	void draw_box(front_draw::canvas &out, std::string const &title, std::string const &text, std::string const &hint, bool shout) const;
 
 	front_cards &m_cards;
+	ps5_pool *m_pool = nullptr;
 	struct words;
 	words const *m_words_now;
 
@@ -238,6 +268,9 @@ private:
 	int m_choice = 0;
 	int m_choice_top = 0;
 	std::uint64_t m_panel_at = 0;       // when the filter panel was opened
+	std::vector<front_setting> m_settings;
+	std::string m_settings_owner;       // the emulator they are for, when there are more
+	unsigned m_setting_row = 0;
 	int m_key_row = 1;
 	int m_key_column = 0;
 

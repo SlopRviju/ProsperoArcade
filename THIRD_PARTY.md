@@ -37,6 +37,9 @@ stb_image (MIT or public domain), utf8proc (MIT), WDL FFT (zlib), ymfm (BSD-3-Cl
 The game list is drawn with [Roboto](https://github.com/googlefonts/roboto) (Apache-2.0, © Google) and MAME's own pixel
 font (CC0).
 
+`src/osd/ps5/ps5raster.cpp` follows MAME's software renderer (`rendersw.hxx`, © Aaron Giles, BSD-3-Clause) and implements the
+[Scale2x](https://www.scale2x.it) algorithm by Andrea Mazzoleni from its description, without its code.
+
 ## Changes made to MAME (2026)
 
 The build script downloads the unmodified MAME above and then changes it, always in the same way:

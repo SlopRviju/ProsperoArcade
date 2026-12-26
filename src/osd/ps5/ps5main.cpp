@@ -17,13 +17,14 @@
 #include "ps5front.h"
 #include "ps5sys.h"
 #include "ps5text.h"
-#include "ps5video.h"
 
 #include "emu.h"
 #include "emuopts.h"
 #include "main.h"
 #include "mameopts.h"
 #include "osdfile.h"
+
+#include "../frontend/mame/ui/menuitem.h"
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -47,18 +48,6 @@
 //============================================================
 
 namespace {
-
-char const *const HOME_CANDIDATES[] =
-{
-	"/mnt/usb0/mame",
-	"/mnt/usb1/mame",
-	"/mnt/usb2/mame",
-	"/mnt/usb3/mame",
-	"/mnt/ext0/mame",
-	"/mnt/ext1/mame",
-	"/data/mame",
-	"/download0/mame"
-};
 
 // created when no candidate exists, first one that works
 char const *const DEFAULT_HOMES[] =
@@ -86,13 +75,18 @@ bool is_directory(char const *path)
 
 void select_home_directory()
 {
-	for (char const *candidate : HOME_CANDIDATES)
+	for (char const *candidate : PS5_HOMES)
 	{
 		if (is_directory(candidate))
 		{
 			g_home = candidate;
 			return;
 		}
+	}
+	if (is_directory("/download0/mame"))
+	{
+		g_home = "/download0/mame";
+		return;
 	}
 
 	// nothing prepared yet: create a home on the internal drive
@@ -415,8 +409,8 @@ const std::string &ps5_home_directory()
 const options_entry ps5_options::s_option_entries[] =
 {
 	{ nullptr,                                 nullptr,  core_options::option_type::HEADER,  "PS5 VIDEO OPTIONS" },
-	{ PS5OPTION_VIDEOWIDTH,                    "1920",   core_options::option_type::INTEGER, "width of the display buffers (multiple of 4, at most 3840)" },
-	{ PS5OPTION_VIDEOHEIGHT,                   "1080",   core_options::option_type::INTEGER, "height of the display buffers (even, at most 2160)" },
+	{ PS5OPTION_RESOLUTION,                    "4k",     core_options::option_type::STRING,  "4k or 1080p" },
+	{ PS5OPTION_FILTER,                        "sharp",  core_options::option_type::STRING,  "how the game's picture is made bigger: sharp, smooth or rounded" },
 
 	{ nullptr,                                 nullptr,  core_options::option_type::HEADER,  "PS5 FRONTEND OPTIONS" },
 	{ PS5OPTION_FRONTEND,                      "1",      core_options::option_type::BOOLEAN, "start with ProsperoArcade's own game list instead of MAME's" },
@@ -485,6 +479,47 @@ ps5_options::ps5_options()
 	// translations in the home directory, then the title's own
 	set_default_value(OPTION_LANGUAGEPATH, g_home + "/language;" + sandbox_path("/app0/language"));
 	set_default_value(OPTION_LANGUAGE, console_language());
+}
+
+
+bool ps5_options::italian() const
+{
+	return !std::strcmp(language(), "Italian");
+}
+
+
+//============================================================
+//  ps5_save_video_settings
+//============================================================
+
+void ps5_save_video_settings(ps5_video_settings const &settings)
+{
+	std::string const path = g_home + "/mame.ini";
+	std::string text;
+	if (std::FILE *const file = std::fopen(path.c_str(), "rb"))
+	{
+		char buffer[4096];
+		while (std::size_t const size = std::fread(buffer, 1, sizeof(buffer), file))
+			text.append(buffer, size);
+		bool const good = !std::ferror(file);
+		std::fclose(file);
+		if (!good)
+			return;                     // better the old settings than none at all
+	}
+	else if (errno != ENOENT)
+	{
+		return;
+	}
+
+	std::string const changed = settings.change_ini(text);
+	if (changed == text)
+		return;
+	std::FILE *const file = std::fopen(path.c_str(), "wb");
+	bool good = file && (std::fwrite(changed.data(), 1, changed.size(), file) == changed.size());
+	if (file && std::fclose(file))
+		good = false;
+	if (!good)
+		ps5_log("ProsperoArcade: cannot write %s\n", path.c_str());
 }
 
 
@@ -563,16 +598,36 @@ void ps5_osd_interface::osd_exit()
 
 bool ps5_osd_interface::video_init()
 {
-	m_video = std::make_unique<ps5_video>(machine());
-	return m_video->init(options().video_width(), options().video_height());
+	m_video = std::make_unique<ps5_video>(machine(), options().italian());
+	return m_video->init(options().video());
 }
 
 
 void ps5_osd_interface::video_exit()
 {
 	m_text->exit();
+	if (m_video)
+		save_video_settings();
 	m_video.reset();
 	osd_common_t::video_exit();
+}
+
+
+std::vector<ui::menu_item> ps5_osd_interface::get_slider_list()
+{
+	return m_video ? m_video->sliders() : std::vector<ui::menu_item>();
+}
+
+
+// what was changed in the slider menu, for this game and the next ones
+void ps5_osd_interface::save_video_settings()
+{
+	ps5_video_settings const &settings = m_video->settings();
+	if (settings == options().video())
+		return;
+	options().set_value(PS5OPTION_RESOLUTION, settings.resolution_name(), OPTION_PRIORITY_MAXIMUM);
+	options().set_value(PS5OPTION_FILTER, settings.filter_name(), OPTION_PRIORITY_MAXIMUM);
+	ps5_save_video_settings(settings);
 }
 
 
@@ -588,7 +643,11 @@ void ps5_osd_interface::update(bool skip_redraw)
 	m_text->update(machine(), m_video ? m_video->target() : nullptr);
 
 	if (m_video)
+	{
 		m_video->update(skip_redraw);
+		if (!ps5_menu_active())
+			save_video_settings();      // the console may close the app at any moment
+	}
 }
 
 
@@ -688,9 +747,9 @@ int run_frontend(std::string const &program)
 			return run_mame({ program });
 
 		if (!frontend)
-			frontend = std::make_unique<ps5_frontend>(g_home, !std::strcmp(options.language(), "Italian"), options.artwork());
+			frontend = std::make_unique<ps5_frontend>(g_home, options.italian(), options.artwork());
 		std::string rom;
-		switch (frontend->run(split_paths(options.media_path()), options.video_width(), options.video_height(), rom))
+		switch (frontend->run(split_paths(options.media_path()), options.video(), rom))
 		{
 		case front_ui::action::LAUNCH:
 			{

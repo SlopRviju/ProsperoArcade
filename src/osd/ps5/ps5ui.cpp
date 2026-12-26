@@ -13,6 +13,7 @@
 //============================================================
 
 #include "ps5draw.h"
+#include "ps5pool.h"
 #include "ps5ui.h"
 
 #include <algorithm>
@@ -40,6 +41,8 @@ constexpr int FOOTER_Y = 1012, CHIPS_Y = 130;
 constexpr int PANEL_X = 48, PANEL_Y = 126, PANEL_W = 900, PANEL_H = 838;
 constexpr int PANEL_ROWS_Y = PANEL_Y + 104, PANEL_ROW_H = 70;
 constexpr int CHOICE_ROWS = 10;
+// the settings, over the game
+constexpr int SETTINGS_X = 972, SETTINGS_W = 876;
 
 constexpr char const *KEY_ROWS[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM'.&" };
 constexpr int KEY_ROW_COUNT = 5;        // the last one is space / delete / done
@@ -72,6 +75,7 @@ struct front_ui::words
 	// no and yes
 	char const *working_is[2], *clone_is[2], *vertical_is[2], *disk_is[2], *saves_is[2], *favourite_is[2];
 	char const *sold;
+	char const *settings;
 
 	static words const &pick(bool italian);
 };
@@ -94,7 +98,7 @@ front_ui::words const &front_ui::words::pick(bool italian)
 			{ "Available", "Unavailable", "No ROMs needed" },
 			{ "Arcade", "Consoles and computers", "Handhelds and TV games", "Slot machines", "Pinball" },
 			{ "Not working", "Working" }, { "Originals only", "Clones only" }, { "Horizontal", "Vertical" },
-			{ "Not needed", "Needed" }, { "Not supported", "Supported" }, { "The others", "Favourites only" }, "As sold" };
+			{ "Not needed", "Needed" }, { "Not supported", "Supported" }, { "The others", "Favourites only" }, "As sold", "Video" };
 	static constexpr words ITALIAN = {
 			"gioco", "giochi", "trovato", "trovati", "Gioca", "Cerca", "Immagine", "Mostra tutti", "Esci", "Menu MAME", "Pagina",
 			"Sistemi", "Preferito", "INSERT COIN", "CARICAMENTO...", "NESSUNA IMMAGINE", "IMMAGINI OFFLINE", "Non funziona bene", "giocatore", "giocatori",
@@ -110,7 +114,7 @@ front_ui::words const &front_ui::words::pick(bool italian)
 			{ "Disponibili", "Non disponibili", "Senza ROM" },
 			{ "Arcade", "Console e computer", "Portatili e giochi TV", "Slot machine", "Flipper" },
 			{ "Non funzionanti", "Funzionanti" }, { "Solo originali", "Solo cloni" }, { "Orizzontale", "Verticale" },
-			{ "Non richiesto", "Richiesto" }, { "Non supportati", "Supportati" }, { "Gli altri", "Solo preferiti" }, "Originale" };
+			{ "Non richiesto", "Richiesto" }, { "Non supportati", "Supportati" }, { "Gli altri", "Solo preferiti" }, "Originale", "Video" };
 	return italian ? ITALIAN : ENGLISH;
 }
 
@@ -634,6 +638,9 @@ front_ui::action front_ui::update(unsigned held, std::uint64_t now)
 	case mode::CHOICES:
 		update_choices(pressed);
 		break;
+	case mode::SETTINGS:
+		update_settings(pressed);
+		break;
 	case mode::CONFIRM_LAUNCH:
 		if (pressed & CROSS)
 			result = action::LAUNCH;
@@ -706,6 +713,31 @@ void front_ui::update_list(unsigned pressed, action &result)
 		m_panel_at = m_now;
 		m_repeat_at = ~std::uint64_t(0);
 	}
+	else if ((pressed & RIGHT) && !(m_held & (UP | DOWN)) && !m_settings.empty())
+	{
+		m_mode = mode::SETTINGS;
+		m_panel_at = m_now;
+		m_repeat_at = ~std::uint64_t(0);
+	}
+}
+
+
+void front_ui::update_settings(unsigned pressed)
+{
+	unsigned const rows = unsigned(m_settings.size());
+	if (pressed & UP)
+		m_setting_row = (m_setting_row + rows - 1) % rows;
+	if (pressed & DOWN)
+		m_setting_row = (m_setting_row + 1) % rows;
+
+	front_setting &setting = m_settings[m_setting_row];
+	unsigned const count = unsigned(setting.values.size());
+	if (pressed & LEFT)
+		setting.value = (setting.value + count - 1) % count;
+	if (pressed & (RIGHT | CROSS))
+		setting.value = (setting.value + 1) % count;
+	if (pressed & (CIRCLE | OPTIONS))
+		m_mode = mode::LIST;
 }
 
 
@@ -943,10 +975,9 @@ std::vector<color3> make_wash(std::uint32_t accent)
 	return cells;
 }
 
-void paint_backdrop(std::vector<std::uint32_t> &out, int width, int height, std::vector<color3> const &light)
+void paint_backdrop(std::vector<std::uint32_t> &out, int width, int height, std::vector<color3> const &light, int top, int bottom)
 {
 	static constexpr float DITHER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-	out.resize(std::size_t(width) * height);
 	int const line = std::max(height / 270, 2);
 
 	std::vector<int> column(width);
@@ -960,7 +991,7 @@ void paint_backdrop(std::vector<std::uint32_t> &out, int width, int height, std:
 		side[x] = std::min(0.55f + 0.6f * float(x) / width, 1.0f);
 	}
 	color3 cells[SMALL_W];
-	for (int y = 0; y < height; y++)
+	for (int y = top; y < bottom; y++)
 	{
 		float const v = std::clamp((y + 0.5f) * SMALL_H / height - 0.5f, 0.0f, SMALL_H - 1.001f);
 		color3 const *const above = &light[std::size_t(int(v)) * SMALL_W], *const below = above + SMALL_W;
@@ -986,6 +1017,17 @@ void paint_backdrop(std::vector<std::uint32_t> &out, int width, int height, std:
 }
 
 } // anonymous namespace
+
+
+// calls [work] for all the rows, in bands if there are threads for them
+void front_ui::share(int height, std::function<void (int top, int bottom)> const &work) const
+{
+	constexpr int ROWS = 48;
+	if (m_pool)
+		m_pool->run(unsigned(height + ROWS - 1) / ROWS, [height, &work] (unsigned band, unsigned) { work(int(band) * ROWS, std::min(int(band + 1) * ROWS, height)); });
+	else
+		work(0, height);
+}
 
 
 // the scene, darker where there is something to read
@@ -1038,7 +1080,7 @@ void front_ui::update_backdrop(int width, int height, front_card const &card)
 	{
 		m_accent_from = accent();
 		if (repaint)
-			m_backdrop_from = m_shown;
+			std::swap(m_backdrop_from, m_shown); // draw() makes the other anew
 		else
 			m_backdrop_from.clear();
 		m_backdrop_at = m_now;
@@ -1047,7 +1089,11 @@ void front_ui::update_backdrop(int width, int height, front_card const &card)
 	if (repaint && m_style.scene)
 		paint_scene(width, height);
 	else if (repaint)
-		paint_backdrop(m_backdrop, width, height, ready ? make_light(*card.image) : make_wash(m_accent));
+	{
+		std::vector<color3> const light = ready ? make_light(*card.image) : make_wash(m_accent);
+		m_backdrop.resize(size);
+		share(height, [&] (int top, int bottom) { paint_backdrop(m_backdrop, width, height, light, top, bottom); });
+	}
 	m_backdrop_scene = m_style.scene;
 	m_backdrop_image = card.image;
 	m_backdrop_rom = rom;
@@ -1338,10 +1384,17 @@ void front_ui::draw_footer(canvas &out) const
 			};
 	if (m_mode == mode::FILTERS)
 	{
-		x = draw_arrows(out, x, FOOTER_Y, true);
+		x = draw_arrows(out, x, FOOTER_Y, true, true);
 		words(m_words_now->change);
 		hint(CROSS, m_words_now->choose);
 		hint(SQUARE, m_words_now->reset);
+		hint(CIRCLE, m_words_now->close);
+		return;
+	}
+	if (m_mode == mode::SETTINGS)
+	{
+		x = draw_arrows(out, x, FOOTER_Y, true, true);
+		words(m_words_now->change);
 		hint(CIRCLE, m_words_now->close);
 		return;
 	}
@@ -1360,9 +1413,14 @@ void front_ui::draw_footer(canvas &out) const
 		hint(CROSS, m_words_now->play);
 	if (!m_games.empty())
 	{
-		x = draw_arrows(out, x, FOOTER_Y, false);
+		x = draw_arrows(out, x, FOOTER_Y, true, false);
 		words(m_words_now->filters);
 		hint(TRIANGLE, m_words_now->search);
+	}
+	if (!m_settings.empty())
+	{
+		x = draw_arrows(out, x, FOOTER_Y, false, true);
+		words(m_words_now->settings);
 	}
 	if (selected())
 		hint(SQUARE, m_words_now->picture);
@@ -1417,6 +1475,19 @@ void front_ui::draw_search(canvas &out) const
 		hint_x = draw_button(out, hint_x, y + h - 42, which);
 		hint_x = out.text(face::REGULAR, 27, hint_x, y + h - 42, text, skin.text, 225) + 34;
 	}
+}
+
+
+// what LEFT and RIGHT are for, on the two sides of a value
+static void draw_choosers(canvas &out, float left, float right, float middle)
+{
+	int const dot = std::max(out.px(3), 1);
+	for (int column = 0; column < 4; column++)
+		for (int at = -column; at <= column; at++)
+		{
+			out.square(out.px(left) + column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
+			out.square(out.px(right) - column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
+		}
 }
 
 
@@ -1478,15 +1549,45 @@ void front_ui::draw_filters(canvas &out) const
 		std::string const value = out.fit(face::BOLD, 32, choice_label(which, wanted), 520);
 		auto const [start, middle] = line(int(i), lit, m_words_now->facets[unsigned(which)], skin.soft, value, wanted.empty() ? skin.text : color, 256);
 		if (lit)
+			draw_choosers(out, start - 28, inner + inner_w - 18, middle);
+	}
+}
+
+
+void front_ui::draw_settings(canvas &out) const
+{
+	// slides in from the right
+	float const age = std::min(float(m_now - m_panel_at) / 160.0f, 1.0f);
+	float const x = SETTINGS_X + 60 * (1 - age) * (1 - age);
+	std::uint32_t const color = accent();
+	out.glow(x, PANEL_Y, SETTINGS_W, PANEL_H, 34, 60, 0xff000000U, 180);
+	out.panel(x, PANEL_Y, SETTINGS_W, PANEL_H, 34, skin.panel, 256);
+	out.outline(x, PANEL_Y, SETTINGS_W, PANEL_H, 34, 2, skin.text, 40);
+	out.dots(x + 40, PANEL_Y + 54, 4, upper(m_words_now->settings), color);
+	if (!m_settings_owner.empty())
+		out.text(face::REGULAR, 28, x + SETTINGS_W - 40 - out.text_width(face::REGULAR, 28, m_settings_owner), PANEL_Y + 54, m_settings_owner, skin.soft);
+
+	// what each value does is written under it
+	constexpr int SPACING = 228;
+	float const inner = x + 24, inner_w = SETTINGS_W - 48;
+	for (unsigned i = 0; i < m_settings.size(); i++)
+	{
+		front_setting const &setting = m_settings[i];
+		bool const lit = i == m_setting_row;
+		float const top = PANEL_ROWS_Y + int(i) * SPACING, middle = top + PANEL_ROW_H / 2.0f;
+		if (lit)
+			out.panel(inner, top + 3, inner_w, PANEL_ROW_H - 6, 18, color, 256);
+		std::string const &value = setting.values[setting.value];
+		float const start = inner + inner_w - 44 - out.text_width(face::BOLD, 32, value);
+		out.text(face::BOLD, 32, start, middle, value, lit ? skin.ink : color);
+		out.text(lit ? face::BOLD : face::REGULAR, 32, inner + 20, middle, setting.name, lit ? skin.ink : skin.soft);
+		if (lit)
+			draw_choosers(out, start - 28, inner + inner_w - 18, middle);
+		float y = top + PANEL_ROW_H + 26;
+		for (std::string const &line : out.wrap(face::REGULAR, 28, setting.notes[setting.value], int(inner_w - 40), 3))
 		{
-			// what LEFT and RIGHT are for
-			int const dot = std::max(out.px(3), 1);
-			for (int column = 0; column < 4; column++)
-				for (int at = -column; at <= column; at++)
-				{
-					out.square(out.px(start - 28) + column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
-					out.square(out.px(inner + inner_w - 18) - column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
-				}
+			out.text(face::REGULAR, 28, inner + 20, y, line, skin.soft, lit ? 256 : 170);
+			y += 40;
 		}
 	}
 }
@@ -1500,8 +1601,7 @@ void front_ui::draw_box(canvas &out, std::string const &title, std::string const
 
 void front_ui::draw(std::uint32_t *frame, int width, int height, bool launching)
 {
-	canvas out(frame, width, height);
-	
+	canvas const out(frame, width, height);
 	front_card card;
 	if (selected())
 		card = m_cards.get(*selected(), m_style.shots[m_shot], out.px(CARD_W), out.px(SHOT_H));
@@ -1513,20 +1613,31 @@ void front_ui::draw(std::uint32_t *frame, int width, int height, bool launching)
 		m_tube_source = card.image;
 	}
 	std::uint64_t const age = m_now - m_backdrop_at;
-	if ((age < FADE_TIME) && (m_backdrop_from.size() == m_backdrop.size()))
-	{
-		unsigned const alpha = unsigned(age * 256 / FADE_TIME);
-		m_shown.resize(m_backdrop.size());
-		for (std::size_t i = 0; i < m_backdrop.size(); i++)
-			m_shown[i] = mix(m_backdrop_from[i], m_backdrop[i], alpha);
-	}
-	else if (m_shown_at != m_backdrop_at || (m_shown.size() != m_backdrop.size()))
-	{
-		m_shown = m_backdrop;
-		m_shown_at = m_backdrop_at;
-	}
-	std::copy(m_shown.begin(), m_shown.end(), frame);
+	bool const fading = (age < FADE_TIME) && (m_backdrop_from.size() == m_backdrop.size());
+	bool const changed = fading || (m_shown_at != m_backdrop_at) || (m_shown.size() != m_backdrop.size());
+	unsigned const alpha = unsigned(age * 256 / FADE_TIME);
+	m_shown.resize(m_backdrop.size());
+	share(height, [&] (int top, int bottom)
+			{
+				std::size_t const first = std::size_t(top) * width, last = std::size_t(bottom) * width;
+				if (fading)
+					for (std::size_t i = first; i < last; i++)
+						m_shown[i] = mix(m_backdrop_from[i], m_backdrop[i], alpha);
+				else if (changed)
+					std::copy(&m_backdrop[first], &m_backdrop[0] + last, &m_shown[first]);
+				std::copy(&m_shown[first], &m_shown[0] + last, frame + first);
 
+				canvas out(frame, width, height);
+				out.band(top, bottom);
+				paint(out, card, launching);
+			});
+	if (!fading)
+		m_shown_at = m_backdrop_at;
+}
+
+
+void front_ui::paint(canvas &out, front_card const &card, bool launching) const
+{
 	draw_header(out);
 	draw_list(out);
 	draw_card(out, card);
@@ -1542,6 +1653,8 @@ void front_ui::draw(std::uint32_t *frame, int width, int height, bool launching)
 		draw_search(out);
 	else if ((m_mode == mode::FILTERS) || (m_mode == mode::CHOICES))
 		draw_filters(out);
+	else if (m_mode == mode::SETTINGS)
+		draw_settings(out);
 	else if ((m_mode == mode::CONFIRM_LAUNCH) && selected())
 	{
 		std::string const &rom = selected()->rom;

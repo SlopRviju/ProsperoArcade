@@ -275,9 +275,22 @@ void ps5_frontend::report_failure(std::string const &rom, std::string const &err
 }
 
 
-front_ui::action ps5_frontend::run(std::vector<std::string> const &folders, unsigned width, unsigned height, std::string &rom)
+// the panel with the video settings; 4K cannot start on a display opened at 1080p
+void ps5_frontend::show_settings(ps5_video_settings const &video, bool uhd_display)
 {
-	ps5_display *const display = ps5_display::open(width, height);
+	std::vector<front_setting> panel = video.panel(m_italian);
+	if (!uhd_display)
+	{
+		ps5_video_words const &words = ps5_video_words::pick(m_italian);
+		panel[0].notes[1] = ps5_uhd_refused() ? words.refused : words.next_start;
+	}
+	m_ui.set_settings(std::move(panel));
+}
+
+
+front_ui::action ps5_frontend::run(std::vector<std::string> const &folders, ps5_video_settings video, std::string &rom)
+{
+	ps5_display *const display = ps5_open_display(video.uhd);
 	if (!display)
 		return front_ui::action::EXIT;  // MAME could not show anything either
 
@@ -285,22 +298,38 @@ front_ui::action ps5_frontend::run(std::vector<std::string> const &folders, unsi
 		m_systems = list_systems(m_indices, m_italian);
 	find_roms(folders, m_systems, m_indices);
 	m_ui.set_games(m_systems, name_folders(folders));
+	m_ui.set_pool(&ps5_drawing_threads());
+	show_settings(video, display->height() > 1080);
 	m_ui.resume();
 
 	front_pads const input;
-	width = display->width();
-	height = display->height();
-	auto const frame = std::make_unique<std::uint32_t[]>(std::size_t(width) * height);
+	ps5_video_settings saved = video;
+	std::vector<std::uint32_t> frame;
 	for (;;)
 	{
 		auto const start = std::chrono::steady_clock::now();
 		front_ui::action const action = m_ui.update(
 				input.held(),
 				std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count()));
-		m_ui.draw(frame.get(), int(width), int(height), action == front_ui::action::LAUNCH);
-		display->present(frame.get());
+		video = ps5_video_settings::from_panel(m_ui.settings());
+
+		bool const half = !video.uhd && (display->height() > 1080);
+		unsigned const width = display->width() / (half ? 2 : 1), height = display->height() / (half ? 2 : 1);
+		frame.resize(std::size_t(width) * height);
+		m_ui.draw(frame.data(), int(width), int(height), action == front_ui::action::LAUNCH);
+		ps5_show_frame(*display, half, [&frame, width] (unsigned top, unsigned bottom, std::uint32_t *rows, unsigned)
+				{
+					std::copy(frame.data() + std::size_t(top) * width, frame.data() + std::size_t(bottom) * width, rows);
+				});
 		if (m_ui.browsing())
+		{
 			save_filters();
+			if (!(video == saved))
+			{
+				ps5_save_video_settings(video);
+				saved = video;
+			}
+		}
 
 		if (action != front_ui::action::NONE)
 		{

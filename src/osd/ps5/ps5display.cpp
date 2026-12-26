@@ -78,27 +78,29 @@ void ps5_display::build_tile_tables()
 
 
 __attribute__((target("avx2")))
-void ps5_display::tile_frame(std::uint32_t const *src, std::uint32_t *dst) const
+void ps5_display::put(unsigned top, unsigned rows, std::uint32_t const *pixels) const
 {
-	// four pixels of a row are contiguous, and rows 2n and 2n+1 sit next to
-	// each other, so each 32-byte block holds a 4x2 pixel quad
+	// a block of 4x4 pixels is a cache line of the buffer, two rows in each
+	// half: written whole, it goes out in one go
 	__m256i const alpha = _mm256_set1_epi32(int(ALPHA_OPAQUE));
 	unsigned const groups = m_width / 4;
 	std::uint32_t const *const columns = m_column_offset.get();
+	std::uint32_t *const buffer = reinterpret_cast<std::uint32_t *>(m_buffers[m_back_buffer].data);
 
-	for (unsigned y = 0; y < m_height; y += 2)
+	for (unsigned y = top; y < top + rows; y += 4)
 	{
-		std::uint32_t *const band = dst + std::size_t(y / TILE_HEIGHT) * TILE_HEIGHT * m_width;
+		std::uint32_t *const band = buffer + std::size_t(y / TILE_HEIGHT) * TILE_HEIGHT * m_width;
 		std::uint32_t const row = m_row_offset[y % TILE_HEIGHT];
-		std::uint32_t const *const src0 = src + std::size_t(y) * m_width;
-		std::uint32_t const *const src1 = src0 + m_width;
+		std::uint32_t const *const src = pixels + std::size_t(y - top) * m_width;
 
 		for (unsigned g = 0; g < groups; g++)
 		{
-			__m128i const lo = _mm_loadu_si128(reinterpret_cast<__m128i const *>(src0 + g * 4));
-			__m128i const hi = _mm_loadu_si128(reinterpret_cast<__m128i const *>(src1 + g * 4));
-			__m256i const quad = _mm256_or_si256(_mm256_inserti128_si256(_mm256_castsi128_si256(lo), hi, 1), alpha);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(band + (columns[g] ^ row)), quad);
+			auto const four = [from = src + g * 4, this] (unsigned line) { return reinterpret_cast<__m128i const *>(from + std::size_t(line) * m_width); };
+			__m256i const upper = _mm256_loadu2_m128i(four(1), four(0));
+			__m256i const lower = _mm256_loadu2_m128i(four(3), four(2));
+			std::uint32_t *const block = band + (columns[g] ^ row);
+			_mm256_stream_si256(reinterpret_cast<__m256i *>(block), _mm256_or_si256(upper, alpha));
+			_mm256_stream_si256(reinterpret_cast<__m256i *>(block + 8), _mm256_or_si256(lower, alpha));
 		}
 	}
 	_mm_sfence();
@@ -140,7 +142,7 @@ ps5_display *ps5_display::open(unsigned width, unsigned height)
 		return s_instance.get();
 	}
 
-	if ((width % 4) || (height % 2) || !width || !height || (width > 3840) || (height > 2160))
+	if ((width % 4) || (height % 4) || !width || !height || (width > 3840) || (height > 2160))
 	{
 		ps5_log("PS5 video: unsupported resolution %ux%u\n", width, height);
 		return nullptr;
@@ -148,7 +150,13 @@ ps5_display *ps5_display::open(unsigned width, unsigned height)
 
 	std::unique_ptr<ps5_display> display(new ps5_display(width, height));
 	if (!display->init())
-		return nullptr;
+	{
+		display.reset();
+		if (height <= 1080)
+			return nullptr;
+		ps5_log("PS5 video: trying 1920x1080 instead\n");
+		return open(1920, 1080);
+	}
 	s_instance = std::move(display);
 	return s_instance.get();
 }
@@ -284,12 +292,22 @@ void ps5_display::wait_flip()
 
 void ps5_display::present(std::uint32_t const *frame)
 {
+	begin();
+	put(0, m_height, frame);
+	flip();
+}
+
+
+void ps5_display::begin()
+{
 	// the back buffer stops being scanned out once the previous flip lands
 	if (m_flip_pending)
 		wait_flip();
+}
 
-	tile_frame(frame, reinterpret_cast<std::uint32_t *>(m_buffers[m_back_buffer].data));
 
+void ps5_display::flip()
+{
 	int const result = sceVideoOutSubmitFlip(m_handle, m_back_buffer, SCE_VIDEO_OUT_FLIP_MODE_VSYNC, m_frame_id++);
 	if (result)
 	{

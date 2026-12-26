@@ -8,6 +8,7 @@ code when the jailbreak allows it.
 
 - every system of MAME 0.289
 - its own game list, with filters, search, pictures and descriptions
+- 4K output, with a choice of scalers for the game's picture
 - native recompilers (JIT) for the heavy machines, such as Killer Instinct
 - up to four DualSense controllers, one for each signed-in user
 - an on-screen keyboard inside MAME's menus, and the interface in the console's language
@@ -25,6 +26,7 @@ Several emulators on the same console? [ProsperoFront](../../../ProsperoFront) p
 - [Adding games](#adding-games)
 - [Controls](#controls)
 - [Game list](#game-list)
+- [4K and picture settings](#4k-and-picture-settings)
 - [Settings](#settings)
 - [Troubleshooting](#troubleshooting)
 - [Building from source](#building-from-source)
@@ -40,7 +42,7 @@ Several emulators on the same console? [ProsperoFront](../../../ProsperoFront) p
 
 ## Installation
 
-1. Download `ProsperoArcade-v1.0.0.zip` from the [Releases](../../releases) page and unpack it. You get a folder named
+1. Download `ProsperoArcade-v1.1.0.zip` from the [Releases](../../releases) page and unpack it. You get a folder named
    `PPSA99289`.
 2. Copy the whole folder to where your jailbreak looks for apps, for example `/data/homebrew/PPSA99289`. FTP or a USB
    drive are both fine.
@@ -95,6 +97,7 @@ Some games also need the BIOS set of their system (for example `neogeo.zip`) in 
 | D-pad up/down, left stick | move |
 | Cross | start the game |
 | Left | open the filters |
+| Right | open the video settings |
 | Triangle | search by title or ROM name |
 | Square | next picture |
 | L1 / R1 | previous / next page |
@@ -140,6 +143,26 @@ Pictures come from the first of these that has them:
 
 Only the name of the selected game's ROM set is sent. `ps5_artwork 0` turns downloads off.
 
+## 4K and picture settings
+
+Press **right** in the game list. Inside a game the same two settings are in MAME's menu (**L3 + R3**), under *Slider
+Controls*, where you see the difference at once. [ProsperoFront](../../../ProsperoFront) has them too: press **right** in
+its list of arcade games.
+
+| Setting | Choices | |
+| --- | --- | --- |
+| Resolution | **4K**, 1080p | what everything is drawn at: game, artwork, menus and game list |
+| Game picture | **Sharp** | square pixels, all of the same size |
+| | Smooth | blends the pixels into each other (bicubic) |
+| | Rounded | rounds the stairs on the outlines (Scale2x), then blends; for games drawn by hand |
+
+- The games themselves keep their original resolution, usually about 320 x 240: this is upscaling, not a re-rendering
+  with more detail. Vector games, artwork and text do gain detail.
+- If drawing in 4K slows a game down, that game goes on at 1080p and a message says so.
+- If the console does not grant a 4K display, the app uses 1080p.
+- If you start the app at 1080p and then choose 4K, it takes effect the next time you open the app.
+- No picture at all? Put `ps5_resolution 1080p` in `mame.ini`.
+
 ## Settings
 
 MAME's settings are all in its own menu, and are kept in `mame.ini` in the home folder. These exist only here:
@@ -148,7 +171,8 @@ MAME's settings are all in its own menu, and are kept in `mame.ini` in the home 
 | --- | --- | --- |
 | `ps5_frontend` | 1 | 0 starts with MAME's original menu |
 | `ps5_artwork` | 1 | 0 downloads no pictures |
-| `ps5_width`, `ps5_height` | 1920, 1080 | size of the picture (up to 3840 x 2160) |
+| `ps5_resolution` | 4k | `4k` or `1080p` |
+| `ps5_filter` | sharp | `sharp`, `smooth` or `rounded` |
 | `drc_use_c` | 0 if the JIT works | 1 uses the slower portable recompiler |
 | `language` | the console's | name of a folder in `PPSA99289/language`, for example `Italian` |
 
@@ -198,7 +222,8 @@ about 1.2 GB of memory for each parallel job; if it stops, run it again and it g
 | Path | |
 | --- | --- |
 | `src/osd/ps5/ps5main.cpp` | start-up, options, home folder, request to the jailbreak, JIT check |
-| `src/osd/ps5/ps5video.*` | picture: MAME's software renderer to the console's display buffers |
+| `src/osd/ps5/ps5video.*`, `ps5display.*` | picture: settings, frames, the console's display buffers |
+| `src/osd/ps5/ps5raster.*`, `ps5pool.h` | drawing and scaling, on several threads |
 | `src/osd/ps5/ps5sound.cpp`, `ps5input.cpp` | sound and controllers |
 | `src/osd/ps5/ps5lib.cpp` | memory and JIT |
 | `src/osd/ps5/ps5front.*`, `ps5ui.*`, `ps5draw.*`, `ps5catalog.*` | game list |
@@ -208,13 +233,13 @@ about 1.2 GB of memory for each parallel job; if it stops, run it again and it g
 | `patches/`, `tools/patch_mame.py` | changes to MAME's own files |
 | `tools/make_title.sh`, `tools/title/` | packaging as an app |
 | `tools/make_art.py` | icon and background |
-| `tools/preview/` | draws the game list on a PC |
+| `tools/preview/` | draws the game list, and checks the scalers, on a PC |
 
 </details>
 
 ## Known limits
 
-- The picture is drawn in software; there is no GPU renderer, so no shaders.
+- The picture is drawn by the processor; there is no GPU renderer, so no shaders (BGFX, HLSL).
 - No USB keyboard or mouse, no emulated network, no MIDI.
 - Japanese, Korean, Chinese, Arabic and Thai consoles get the interface in English.
 - Whether a machine works, and how well, depends on MAME's own emulation of it. Not every system has been tried on a PS5.
@@ -244,6 +269,8 @@ MAME brings more libraries with it (SQLite, Lua, FLAC, zlib, Zstandard, expat, p
 
 ### Knowledge and services
 
+- [Scale2x](https://www.scale2x.it) by Andrea Mazzoleni: the algorithm of the *Rounded* picture, written anew here
+- MAME's software renderer by Aaron Giles: the drawing of lines, artwork and menus follows it (BSD-3-Clause)
 - [OnionHEN](https://github.com/aydencharles/onionHEN) by aydencharles, and etaHEN by LightningMods and contributors: the
   jailbreak-on-demand request this app makes at start
 - [ArcadeDB](https://adb.arcadeitalia.net) by Motoschifo: pictures and descriptions of the games

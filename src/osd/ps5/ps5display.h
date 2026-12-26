@@ -29,7 +29,8 @@ class ps5_display
 public:
 	~ps5_display();
 
-	// open the display at the requested size, or return the open one
+	// open the display at the requested size, or at 1920x1080 if it cannot be
+	// had; once open it stays as it is, and is returned again
 	static ps5_display *open(unsigned width, unsigned height);
 	static void close();
 
@@ -38,6 +39,13 @@ public:
 
 	// swizzle a linear width x height frame into the back buffer and flip it
 	void present(std::uint32_t const *frame);
+
+	// the same in pieces: put() may be called from several threads at once,
+	// between begin() and flip(), until every row is there; [top] and [rows]
+	// are multiples of 4
+	void begin();
+	void put(unsigned top, unsigned rows, std::uint32_t const *pixels) const;
+	void flip();
 
 private:
 	static constexpr unsigned BUFFER_COUNT = 2;
@@ -56,7 +64,6 @@ private:
 	static std::size_t tiled_buffer_pixels(unsigned width, unsigned height);
 
 	void build_tile_tables();
-	void tile_frame(std::uint32_t const *src, std::uint32_t *dst) const;
 	void wait_flip();
 
 	static std::unique_ptr<ps5_display> s_instance;

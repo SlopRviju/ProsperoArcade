@@ -104,7 +104,7 @@ class canvas
 public:
 	canvas(std::uint32_t *pixels, int width, int height)
 		: m_pixels(pixels), m_width(width), m_height(height), m_scale(height / 1080.0f)
-		, m_top(0), m_bottom(height)
+		, m_first(0), m_last(height), m_top(0), m_bottom(height)
 	{
 	}
 
@@ -113,9 +113,13 @@ public:
 	int height() const { return m_height; }
 	std::uint32_t *row(int y) { return m_pixels + std::size_t(y) * m_width; }
 
-	void clip(int top, int bottom) { m_top = px(top); m_bottom = px(bottom); }
-	void clip_pixels(int top, int bottom) { m_top = top; m_bottom = bottom; }
-	void unclip() { m_top = 0; m_bottom = m_height; }
+	// only these rows, whatever the clipping: for threads that share a frame
+	void band(int top, int bottom) { m_first = top; m_last = bottom; unclip(); }
+
+	void clip(int top, int bottom) { clip_pixels(px(top), px(bottom)); }
+	void clip_pixels(int top, int bottom) { m_top = std::max(top, m_first); m_bottom = std::min(bottom, m_last); }
+	void unclip() { m_top = m_first; m_bottom = m_last; }
+	bool in_sight(int top, int bottom) const { return (top < m_bottom) && (bottom > m_top); }
 
 	void blend(int x, int y, std::uint32_t color, unsigned alpha)
 	{
@@ -243,7 +247,7 @@ public:
 	// a picture with see-through parts, in pixels
 	void picture(front_image const &image, int x0, int y0, unsigned alpha = 256)
 	{
-		for (int y = 0; y < image.height; y++)
+		for (int y = std::max(m_top - y0, 0); y < std::min(m_bottom - y0, image.height); y++)
 			for (int x = 0; x < image.width; x++)
 			{
 				std::uint32_t const pixel = image.pixels[std::size_t(y) * image.width + x];
@@ -280,8 +284,8 @@ private:
 	int const m_width;
 	int const m_height;
 	float const m_scale;
-	int m_top;
-	int m_bottom;
+	int m_first, m_last;                // the band
+	int m_top, m_bottom;                // the part of it that is not clipped
 };
 
 
@@ -292,8 +296,8 @@ private:
 // a face button, as pixel art on a dark disc; returns where it ends
 float draw_button(canvas &out, float x, float y, front_ui::key which);
 
-// the directional pad with left lit, or left and right
-float draw_arrows(canvas &out, float x, float y, bool both);
+// the directional pad with left, right or both lit
+float draw_arrows(canvas &out, float x, float y, bool left, bool right);
 
 float draw_key_name(canvas &out, float x, float y, std::string_view name);
 

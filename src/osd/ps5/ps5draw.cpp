@@ -24,6 +24,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 
@@ -72,6 +73,7 @@ public:
 	{
 		if (m_other && !stbtt_FindGlyphIndex(&m_info, int(ch)))
 			return m_other->get(ch, size);
+		std::lock_guard<std::mutex> const lock(m_mutex); // what is in the map stays where it is
 		auto const [found, added] = m_glyphs.try_emplace((std::uint64_t(size) << 32) | ch);
 		glyph &g = found->second;
 		if (added)
@@ -97,6 +99,7 @@ private:
 	stbtt_fontinfo m_info;
 	type_face *const m_other;
 	bool m_good = false;
+	std::mutex m_mutex;
 	std::map<std::uint64_t, glyph> m_glyphs;
 };
 
@@ -300,7 +303,7 @@ float canvas::text(face which, int size, float x, float y, std::string_view text
 	{
 		type_face::glyph const &g = typeface(which).get(next_char(text), pixels);
 		int const gx = int(std::lround(pen)) + g.x, gy = base + g.y;
-		for (int row = 0; row < g.height; row++)
+		for (int row = std::max(m_top - gy, 0); row < std::min(m_bottom - gy, g.height); row++)
 			for (int column = 0; column < g.width; column++)
 			{
 				unsigned const cover = g.cover[std::size_t(row) * g.width + column];
@@ -317,6 +320,8 @@ void canvas::dots(float x, float y, int cell, std::string_view text, std::uint32
 	int const size = std::max(px(cell), 1);
 	int pen = px(x);
 	int const top = px(y) - (FONT_ASCENT * 2 - 7) * size / 2;
+	if (!in_sight(top, top + FONT_HEIGHT * size))
+		return;
 	while (!text.empty())
 	{
 		font_glyph const &g = pixel_glyph(next_char(text));
@@ -376,7 +381,7 @@ float draw_button(canvas &out, float x, float y, front_ui::key which)
 	return x + 52;
 }
 
-float draw_arrows(canvas &out, float x, float y, bool both)
+float draw_arrows(canvas &out, float x, float y, bool left_lit, bool right_lit)
 {
 	static constexpr std::uint8_t PAD[] = { 0x38, 0x28, 0xee, 0x82, 0xee, 0x28, 0x38 };
 	out.panel(x, y - 21, 42, 42, 21, skin.shade, 140);
@@ -385,7 +390,7 @@ float draw_arrows(canvas &out, float x, float y, bool both)
 	for (int row = 0; row < 7; row++)
 		for (int column = 0; column < 7; column++)
 		{
-			bool const lit = (row >= 2) && (row <= 4) && ((column < 3) || (both && (column > 3)));
+			bool const lit = (row >= 2) && (row <= 4) && ((left_lit && (column < 3)) || (right_lit && (column > 3)));
 			if (lit || (PAD[row] & (0x80 >> column)))
 				out.square(left + column * dot, top + row * dot, dot, lit ? skin.star : skin.soft, lit ? 256 : 130);
 		}
