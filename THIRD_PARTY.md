@@ -57,8 +57,8 @@ These changes are not part of MAME: a problem they cause is ours, not MAMEdev's.
 ## Thanks
 
 To MAMEdev and the hundreds of people who documented these machines; to the PS5 homebrew scene, above all John Törnblom
-(SDK, ELF loader), Mihawk-99 and BlackBearReloaded (native title tooling), LightningMods and the etaHEN contributors and the
-OnionHEN authors (the jailbreak-on-demand protocol this title uses).
+(SDK, ELF loader), Mihawk-99 and BlackBearReloaded (native title tooling), LightningMods and the etaHEN contributors, and
+aydencharles of [OnionHEN](https://github.com/aydencharles/onionHEN) (the jailbreak-on-demand protocol this title uses).
 
 ## Trademarks
 

@@ -134,6 +134,7 @@ public:
 	void set_style(front_style style);
 	void set_italian(bool italian);
 	void set_scene(std::shared_ptr<front_image const> scene);
+	void repaint();
 
 	// [folders] is shown when there is no game at all
 	void set_games(std::vector<front_game> games, std::vector<std::string> folders);

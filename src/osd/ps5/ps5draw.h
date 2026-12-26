@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,11 +30,36 @@ constexpr std::uint32_t rgb(unsigned hex)
 	return 0xff000000U | ((hex & 0xff) << 16) | (hex & 0xff00) | ((hex >> 16) & 0xff);
 }
 
-constexpr std::uint32_t WHITE = rgb(0xffffff);
-constexpr std::uint32_t SOFT  = rgb(0xb9bdd0);
-constexpr std::uint32_t INK   = rgb(0x0b0c14);
-constexpr std::uint32_t RED   = rgb(0xff5a5f);
-constexpr std::uint32_t YELLOW = rgb(0xffd21f);
+//============================================================
+//  skin - the colours and shapes of everything
+//============================================================
+
+struct look
+{
+	std::uint32_t text  = rgb(0xffffff);
+	std::uint32_t soft  = rgb(0xb9bdd0);    // less important text
+	std::uint32_t ink   = rgb(0x0b0c14);    // text on the accent colour
+	std::uint32_t panel = rgb(0x12131e);
+	std::uint32_t shade = rgb(0x000000);    // what pictures behind text are dimmed with
+	std::uint32_t star  = rgb(0xffd21f);    // favourites, and what blinks
+	std::uint32_t alarm = rgb(0xff5a5f);
+	std::uint32_t accent = 0;               // one for everything, instead of each game's own
+	// a colour for each row of dots
+	std::uint32_t logo[7] = { rgb(0xfff6a0), rgb(0xffec4a), rgb(0xffd21f), rgb(0xffb01c), rgb(0xff8a1f), rgb(0xff6230), rgb(0xf0403e) };
+	// cross, circle, square, triangle
+	std::uint32_t buttons[4] = { rgb(0x8fb6ff), rgb(0xff7b7b), rgb(0xffa8e0), rgb(0x6fe7a0) };
+	std::shared_ptr<front_image const> button_pictures[4];
+	std::shared_ptr<front_image const> logo_picture;    // in place of the first screen's name
+	float corners = 1;                      // how round they are
+	bool scan_lines = true;
+};
+
+// what everything is drawn with; changed between a frame and the next
+inline look skin;
+
+// TrueType files in place of the built-in letters, or nothing; false when
+// one is not a font, and then nothing changes
+bool set_fonts(std::string regular, std::string bold);
 
 
 std::string upper(std::string_view text);
@@ -104,7 +130,7 @@ public:
 	void panel(float x, float y, float w, float h, float radius, std::uint32_t color, unsigned alpha)
 	{
 		int const x0 = px(x), y0 = px(y), x1 = px(x + w), y1 = px(y + h);
-		float const r = std::min({ radius * m_scale, (x1 - x0) / 2.0f, (y1 - y0) / 2.0f });
+		float const r = std::min({ radius * skin.corners * m_scale, (x1 - x0) / 2.0f, (y1 - y0) / 2.0f });
 		int const corner = int(std::ceil(r));
 		for (int py = std::max(y0, m_top); py < std::min(y1, m_bottom); py++)
 		{
@@ -129,7 +155,7 @@ public:
 	{
 		int const x0 = px(x), y0 = px(y), x1 = px(x + w), y1 = px(y + h);
 		int const reach = px(spread);
-		float const r = radius * m_scale;
+		float const r = radius * skin.corners * m_scale;
 		for (int py = std::max(y0 - reach, m_top); py < std::min(y1 + reach, m_bottom); py++)
 			for (int pix = std::max(x0 - reach, 0); pix < std::min(x1 + reach, m_width); pix++)
 			{
@@ -150,11 +176,11 @@ public:
 	void outline(float x, float y, float w, float h, float radius, float thickness, std::uint32_t color, unsigned alpha)
 	{
 		int const x0 = px(x), y0 = px(y), x1 = px(x + w), y1 = px(y + h);
-		float const r = radius * m_scale, line = std::max(thickness * m_scale, 1.0f);
+		float const r = radius * skin.corners * m_scale, line = std::max(thickness * m_scale, 1.0f), side = std::max(r, line + 1);
 		for (int py = std::max(y0, m_top); py < std::min(y1, m_bottom); py++)
 			for (int pix = std::max(x0, 0); pix < std::min(x1, m_width); pix++)
 			{
-				if ((py >= y0 + r) && (py < y1 - r) && (pix == int(x0 + line + 1)))
+				if ((py >= y0 + side) && (py < y1 - side) && (pix == int(x0 + line + 1)))
 					pix = std::max(pix, int(x1 - line - 1));
 				float const d = distance(pix, py, x0, y0, x1, y1, r);
 				float const cover = std::min(0.5f - d, d + line + 0.5f);
@@ -189,7 +215,7 @@ public:
 	// a picture already prepared by make_tube, with round corners
 	void screen(front_image const &image, int x0, int y0, float radius)
 	{
-		float const r = radius * m_scale;
+		float const r = radius * skin.corners * m_scale;
 		int const corner = std::min(int(std::ceil(r)), image.width / 2);
 		for (int y = 0; y < image.height; y++)
 		{
@@ -212,6 +238,19 @@ public:
 			if (first < last)
 				std::copy(from + first, from + last, row(y0 + y) + x0 + first);
 		}
+	}
+
+	// a picture with see-through parts, in pixels
+	void picture(front_image const &image, int x0, int y0, unsigned alpha = 256)
+	{
+		for (int y = 0; y < image.height; y++)
+			for (int x = 0; x < image.width; x++)
+			{
+				std::uint32_t const pixel = image.pixels[std::size_t(y) * image.width + x];
+				unsigned const cover = pixel >> 24;
+				if (cover)
+					blend(x0 + x, y0 + y, pixel | 0xff000000U, (cover + (cover >> 7)) * alpha >> 8);
+			}
 	}
 
 private:

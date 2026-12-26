@@ -877,7 +877,7 @@ std::shared_ptr<front_image const> make_tube(front_image const &image, int line)
 	for (int y = 0; y < image.height; y++)
 	{
 		float const down = 1.0f - std::pow(std::abs(2.0f * y / image.height - 1.0f), 4.0f) * 0.28f;
-		float const scan = ((y % line) == line - 1) ? 176.0f : 256.0f;
+		float const scan = (skin.scan_lines && ((y % line) == line - 1)) ? 176.0f : 256.0f;
 		std::uint32_t *const pixels = &result->pixels[std::size_t(y) * image.width];
 		for (int x = 0; x < image.width; x++)
 			pixels[x] = mix(0xff000000U, pixels[x], unsigned(scan * (down - across[x])));
@@ -966,7 +966,7 @@ void paint_backdrop(std::vector<std::uint32_t> &out, int width, int height, std:
 		color3 const *const above = &light[std::size_t(int(v)) * SMALL_W], *const below = above + SMALL_W;
 		float const fy = v - int(v), down = float(y) / height;
 		// dark under the footer, and a hint of scan lines everywhere
-		float const level = (0.42f - 0.22f * down * down) * (((y % line) == line - 1) ? 0.86f : 1.0f);
+		float const level = (0.42f - 0.22f * down * down) * ((skin.scan_lines && ((y % line) == line - 1)) ? 0.86f : 1.0f);
 		for (int c = 0; c < SMALL_W; c++)
 			cells[c] = {
 					(above[c].r + (below[c].r - above[c].r) * fy) * level,
@@ -993,6 +993,7 @@ void front_ui::paint_scene(int width, int height)
 {
 	front_image const &scene = *m_style.scene;
 	m_backdrop.resize(std::size_t(width) * height);
+	std::uint32_t const under = (skin.shade == rgb(0)) ? rgb(0x0a0a10) : skin.shade;
 	std::vector<unsigned> level(width);
 	std::vector<int> column(width);
 	for (int x = 0; x < width; x++)
@@ -1008,7 +1009,7 @@ void front_ui::paint_scene(int width, int height)
 		float const down = float(y) / height;
 		unsigned const low = unsigned(256 * (1.0f - 0.55f * std::clamp((down - 0.86f) / 0.1f, 0.0f, 1.0f)));
 		for (int x = 0; x < width; x++)
-			to[x] = mix(0xff100a0aU, from[column[x]], level[x] * low >> 8);
+			to[x] = mix(under, from[column[x]], level[x] * low >> 8);
 	}
 }
 
@@ -1042,7 +1043,7 @@ void front_ui::update_backdrop(int width, int height, front_card const &card)
 			m_backdrop_from.clear();
 		m_backdrop_at = m_now;
 	}
-	m_accent = ready ? pick_accent(*card.image, plain) : plain;
+	m_accent = skin.accent ? skin.accent : ready ? pick_accent(*card.image, plain) : plain;
 	if (repaint && m_style.scene)
 		paint_scene(width, height);
 	else if (repaint)
@@ -1055,6 +1056,14 @@ void front_ui::update_backdrop(int width, int height, front_card const &card)
 		m_backdrop_from.clear();
 		m_accent_from = m_accent;
 	}
+}
+
+
+// everything again: the skin has changed
+void front_ui::repaint()
+{
+	m_backdrop.clear();
+	m_tube_source.reset();
 }
 
 
@@ -1080,7 +1089,7 @@ void front_ui::draw_header(canvas &out) const
 			+ (m_query.empty() ? ((m_visible.size() == 1) ? m_words_now->game : m_words_now->games) : ((m_visible.size() == 1) ? m_words_now->found_one : m_words_now->found));
 	float right = LIST_X + LIST_W - 24;
 	right -= out.text_width(face::REGULAR, 28, text);
-	out.text(face::REGULAR, 28, right, 74, text, SOFT);
+	out.text(face::REGULAR, 28, right, 74, text, skin.soft);
 
 	// what narrows the list: the search first, then the filters, and how many
 	// more there are when they do not fit
@@ -1107,17 +1116,17 @@ void front_ui::draw_header(canvas &out) const
 		float const spare = (i + 1 < chips.size()) ? 64 : 0;
 		if (x + w + spare > end)
 		{
-			out.text(face::BOLD, 24, x + 6, CHIPS_Y, "+" + std::to_string(chips.size() - i), SOFT);
+			out.text(face::BOLD, 24, x + 6, CHIPS_Y, "+" + std::to_string(chips.size() - i), skin.soft);
 			break;
 		}
 		if (chips[i].second)
 		{
 			out.panel(x, CHIPS_Y - 19, w, 38, 19, color, 256);
-			out.text(face::BOLD, 24, x + 17, CHIPS_Y, label, INK);
+			out.text(face::BOLD, 24, x + 17, CHIPS_Y, label, skin.ink);
 		}
 		else
 		{
-			out.panel(x, CHIPS_Y - 19, w, 38, 19, 0xff000000U, 90);
+			out.panel(x, CHIPS_Y - 19, w, 38, 19, skin.shade, 90);
 			out.outline(x, CHIPS_Y - 19, w, 38, 19, 2, color, 150);
 			out.text(face::BOLD, 24, x + 17, CHIPS_Y, label, color);
 		}
@@ -1130,18 +1139,18 @@ void front_ui::draw_list(canvas &out) const
 {
 	if (m_visible.empty() && m_query.empty() && !m_any_present && (m_games.empty() || default_filters()))
 	{
-		out.text(face::BOLD, 56, 96, 250, m_words_now->no_games, WHITE);
+		out.text(face::BOLD, 56, 96, 250, m_words_now->no_games, skin.text);
 		float y = 330;
 		for (std::string const &line : out.wrap(face::REGULAR, 32, m_style.where_to.empty() ? m_words_now->no_games_text : m_style.where_to, 780, 3))
 		{
-			out.text(face::REGULAR, 32, 96, y, line, SOFT);
+			out.text(face::REGULAR, 32, 96, y, line, skin.soft);
 			y += 44;
 		}
 		y += 22;
 		for (std::string const &folder : m_folders)
 		{
-			out.panel(96, y - 25, out.text_width(face::REGULAR, 28, folder) + 44, 50, 14, 0xff000000U, 110);
-			out.text(face::REGULAR, 28, 118, y, folder, WHITE);
+			out.panel(96, y - 25, out.text_width(face::REGULAR, 28, folder) + 44, 50, 14, skin.shade, 110);
+			out.text(face::REGULAR, 28, 118, y, folder, skin.text);
 			y += 62;
 		}
 		return;
@@ -1150,11 +1159,11 @@ void front_ui::draw_list(canvas &out) const
 	{
 		if (m_query.empty())
 		{
-			out.text(face::REGULAR, 34, 96, 220, m_words_now->nothing_left, SOFT);
+			out.text(face::REGULAR, 34, 96, 220, m_words_now->nothing_left, skin.soft);
 			return;
 		}
-		out.text(face::REGULAR, 34, 96, 220, m_words_now->no_match, SOFT);
-		out.text(face::BOLD, 56, 96, 286, out.fit(face::BOLD, 56, m_query, 780), WHITE);
+		out.text(face::REGULAR, 34, 96, 220, m_words_now->no_match, skin.soft);
+		out.text(face::BOLD, 56, 96, 286, out.fit(face::BOLD, 56, m_query, 780), skin.text);
 		if (m_filtered_out)
 			out.text(face::REGULAR, 34, 96, 352, with_dots(m_filtered_out, m_words_now->thousands) + ' ' + m_words_now->more_outside, accent());
 		return;
@@ -1184,7 +1193,7 @@ void front_ui::draw_list(canvas &out) const
 		float const left = 96, right = rom_x - (game.favourite ? 60 : 26);
 		// games that cannot be played are there, but in the shade
 		bool const missing = game.roms == front_roms::MISSING;
-		std::uint32_t const ink = lit ? INK : (game.working && !missing) ? WHITE : SOFT;
+		std::uint32_t const ink = lit ? skin.ink : (game.working && !missing) ? skin.text : skin.soft;
 		unsigned const shade = (missing && !lit) ? (alpha * 150 / 256) : alpha;
 		int const width = out.text_width(weight, 34, game.title);
 		if (lit && (width > right - left))
@@ -1199,9 +1208,9 @@ void front_ui::draw_list(canvas &out) const
 		}
 		else
 			out.text(weight, 34, left, middle, out.fit(weight, 34, game.title, int(right - left)), ink, shade);
-		out.dots(rom_x, middle, 3, tag, lit ? INK : WHITE, (lit ? 190 : 105) * shade / 256);
+		out.dots(rom_x, middle, 3, tag, lit ? skin.ink : skin.text, (lit ? 190 : 105) * shade / 256);
 		if (game.favourite)
-			draw_star(out, rom_x - 40, middle, lit ? INK : YELLOW, alpha);
+			draw_star(out, rom_x - 40, middle, lit ? skin.ink : skin.star, alpha);
 	}
 	out.unclip();
 
@@ -1209,8 +1218,8 @@ void front_ui::draw_list(canvas &out) const
 	{
 		float const thumb = std::max(LIST_H * float(ROWS) / m_visible.size(), 60.0f);
 		float const place = m_scroll / (m_visible.size() - ROWS);
-		out.panel(LIST_X + LIST_W + 14, LIST_Y, 6, LIST_H, 3, WHITE, 26);
-		out.panel(LIST_X + LIST_W + 14, LIST_Y + (LIST_H - thumb) * std::clamp(place, 0.0f, 1.0f), 6, thumb, 3, WHITE, 150);
+		out.panel(LIST_X + LIST_W + 14, LIST_Y, 6, LIST_H, 3, skin.text, 26);
+		out.panel(LIST_X + LIST_W + 14, LIST_Y + (LIST_H - thumb) * std::clamp(place, 0.0f, 1.0f), 6, thumb, 3, skin.text, 150);
 	}
 }
 
@@ -1229,7 +1238,7 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 	for (int i = 0; i < shots; i++)
 	{
 		bool const lit = i == int(m_shot);
-		out.panel(CARD_X + CARD_W - (shots - i) * 24, 97, 14, 14, 3, lit ? color : WHITE, lit ? 256 : 60);
+		out.panel(CARD_X + CARD_W - (shots - i) * 24, 97, 14, 14, 3, lit ? color : skin.text, lit ? 256 : 60);
 	}
 
 	// the tube takes the picture's shape
@@ -1255,7 +1264,7 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 		out.panel(x, y, width, height, 26, rgb(0x101018), 256);
 		int const line = std::max(out.px(4), 2);
 		for (int py = out.px(y + 8); py < out.px(y + height - 8); py += line)
-			for (int px = out.px(x + 8); px < out.px(x + width - 8); px++)
+			for (int px = out.px(x + 8); skin.scan_lines && (px < out.px(x + width - 8)); px++)
 				out.blend(px, py, 0xff000000U, 90);
 		std::string const rom = game->rom.empty() ? out.fit_dots(5, upper(game->title), CARD_W - 60) : upper(game->rom);
 		int const cell = std::clamp(int(560 / std::max(pixel_width(rom), 1)), 5, 14);
@@ -1263,14 +1272,14 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 		char const *const text = (card.state == front_card::picture::LOADING) ? m_words_now->loading
 				: (card.state == front_card::picture::OFFLINE) ? m_words_now->offline : m_words_now->no_picture;
 		if ((card.state != front_card::picture::LOADING) || ((m_now / 350) % 2))
-			out.dots(CARD_X + (CARD_W - out.dots_width(3, text)) / 2.0f, SHOT_Y + SHOT_H / 2 + 76, 3, text, SOFT);
+			out.dots(CARD_X + (CARD_W - out.dots_width(3, text)) / 2.0f, SHOT_Y + SHOT_H / 2 + 76, 3, text, rgb(0xb9bdd0));
 	}
-	out.outline(x - 6, y - 6, width + 12, height + 12, 32, 2, WHITE, 46);
+	out.outline(x - 6, y - 6, width + 12, height + 12, 32, 2, skin.text, 46);
 
 	float line_y = SHOT_Y + SHOT_H + 44;
 	for (std::string const &line : out.wrap(face::BOLD, 46, game->title, CARD_W, 2))
 	{
-		out.text(face::BOLD, 46, CARD_X, line_y, line, WHITE);
+		out.text(face::BOLD, 46, CARD_X, line_y, line, skin.text);
 		line_y += 52;
 	}
 
@@ -1290,20 +1299,20 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 				chip_x += w + 10;
 			};
 	if (game->roms == front_roms::MISSING)
-		chip(m_words_now->no_rom, YELLOW, 256, INK);
+		chip(m_words_now->no_rom, skin.star, 256, skin.ink);
 	if (!game->working)
-		chip(m_words_now->not_working, RED, 256, INK);
-	chip(game->year, WHITE, 36, WHITE);
-	chip(out.fit(face::REGULAR, 26, game->maker, 330), WHITE, 36, WHITE);
+		chip(m_words_now->not_working, skin.alarm, 256, skin.ink);
+	chip(game->year, skin.text, 36, skin.text);
+	chip(out.fit(face::REGULAR, 26, game->maker, 330), skin.text, 36, skin.text);
 	// "Taito (others)" would only repeat the maker
 	if (has_filter(front_filter::SYSTEM) && !game->system.ends_with(" (altri)") && !game->system.ends_with(" (others)"))
-		chip(out.fit(face::REGULAR, 26, game->system, 330), WHITE, 36, WHITE);
+		chip(out.fit(face::REGULAR, 26, game->system, 330), skin.text, 36, skin.text);
 	if (!card.players.empty())
-		chip(card.players + " " + ((card.players == "1") ? m_words_now->player : m_words_now->players), WHITE, 36, WHITE);
-	chip(game->region, WHITE, 36, WHITE);
-	chip(game->edition, WHITE, 36, WHITE);
-	chip(card.genre, WHITE, 36, WHITE);
-	chip(game->place, WHITE, 36, WHITE);
+		chip(card.players + " " + ((card.players == "1") ? m_words_now->player : m_words_now->players), skin.text, 36, skin.text);
+	chip(game->region, skin.text, 36, skin.text);
+	chip(game->edition, skin.text, 36, skin.text);
+	chip(card.genre, skin.text, 36, skin.text);
+	chip(game->place, skin.text, 36, skin.text);
 }
 
 
@@ -1313,7 +1322,7 @@ void front_ui::draw_footer(canvas &out) const
 	auto const words =
 			[&out, &x] (char const *text)
 			{
-				x = out.text(face::REGULAR, 27, x, FOOTER_Y, text, WHITE, 225) + 34;
+				x = out.text(face::REGULAR, 27, x, FOOTER_Y, text, skin.text, 225) + 34;
 			};
 	auto const hint =
 			[&out, &x, &words] (key which, char const *text)
@@ -1364,7 +1373,7 @@ void front_ui::draw_footer(canvas &out) const
 		key("OPTIONS", m_style.inside ? m_words_now->favourite : m_words_now->menu);
 
 	if (selected() && ((m_now / 600) % 2))
-		out.dots(CARD_X + CARD_W - out.dots_width(3, m_words_now->press_start), FOOTER_Y, 3, m_words_now->press_start, rgb(0xffd21f));
+		out.dots(CARD_X + CARD_W - out.dots_width(3, m_words_now->press_start), FOOTER_Y, 3, m_words_now->press_start, skin.star);
 }
 
 
@@ -1372,16 +1381,16 @@ void front_ui::draw_search(canvas &out) const
 {
 	static constexpr int x = 460, y = 492, w = 1000, h = 560;
 	out.glow(x, y, w, h, 34, 60, 0xff000000U, 180);
-	out.panel(x, y, w, h, 34, rgb(0x12131e), 256);
-	out.outline(x, y, w, h, 34, 2, WHITE, 40);
+	out.panel(x, y, w, h, 34, skin.panel, 256);
+	out.outline(x, y, w, h, 34, 2, skin.text, 40);
 	std::uint32_t const color = accent();
 
 	static constexpr int inner = x + 36, inner_w = w - 72;
-	out.panel(inner, y + 32, inner_w, 72, 20, 0xff000000U, 150);
+	out.panel(inner, y + 32, inner_w, 72, 20, skin.shade, 150);
 	if (m_query.empty())
-		out.text(face::REGULAR, 32, inner + 26, y + 68, m_words_now->search_title, SOFT, 190);
+		out.text(face::REGULAR, 32, inner + 26, y + 68, m_words_now->search_title, skin.soft, 190);
 	else
-		out.text(face::BOLD, 36, inner + 26, y + 68, m_query, WHITE);
+		out.text(face::BOLD, 36, inner + 26, y + 68, m_query, skin.text);
 	if ((m_now / 450) % 2)
 		out.panel(inner + 26 + (m_query.empty() ? -8 : out.text_width(face::BOLD, 36, m_query) + 6), y + 48, 4, 40, 2, color, 256);
 
@@ -1391,8 +1400,8 @@ void front_ui::draw_search(canvas &out) const
 			[&out, cell_w, color] (int row, int column, int span, std::string_view label, bool lit)
 			{
 				float const kx = inner + column * cell_w + 5, ky = keys_y + row * cell_h + 5, kw = span * cell_w - 10;
-				out.panel(kx, ky, kw, cell_h - 10, 14, lit ? color : WHITE, lit ? 256 : 24);
-				out.centered(face::BOLD, 30, kx + kw / 2, ky + (cell_h - 10) / 2.0f, label, lit ? INK : WHITE);
+				out.panel(kx, ky, kw, cell_h - 10, 14, lit ? color : skin.text, lit ? 256 : 24);
+				out.centered(face::BOLD, 30, kx + kw / 2, ky + (cell_h - 10) / 2.0f, label, lit ? skin.ink : skin.text);
 			};
 	for (int row = 0; row < KEY_ROW_COUNT - 1; row++)
 		for (int column = 0; column < KEY_COLUMNS; column++)
@@ -1406,7 +1415,7 @@ void front_ui::draw_search(canvas &out) const
 	for (auto const &[which, text] : { std::pair(CROSS, m_words_now->type), std::pair(SQUARE, m_words_now->del), std::pair(CIRCLE, m_words_now->close) })
 	{
 		hint_x = draw_button(out, hint_x, y + h - 42, which);
-		hint_x = out.text(face::REGULAR, 27, hint_x, y + h - 42, text, WHITE, 225) + 34;
+		hint_x = out.text(face::REGULAR, 27, hint_x, y + h - 42, text, skin.text, 225) + 34;
 	}
 }
 
@@ -1418,14 +1427,14 @@ void front_ui::draw_filters(canvas &out) const
 	float const x = PANEL_X - 60 * (1 - age) * (1 - age);
 	std::uint32_t const color = accent();
 	out.glow(x, PANEL_Y, PANEL_W, PANEL_H, 34, 60, 0xff000000U, 180);
-	out.panel(x, PANEL_Y, PANEL_W, PANEL_H, 34, rgb(0x12131e), 256);
-	out.outline(x, PANEL_Y, PANEL_W, PANEL_H, 34, 2, WHITE, 40);
+	out.panel(x, PANEL_Y, PANEL_W, PANEL_H, 34, skin.panel, 256);
+	out.outline(x, PANEL_Y, PANEL_W, PANEL_H, 34, 2, skin.text, 40);
 
 	bool const picking = m_mode == mode::CHOICES;
 	unsigned const row = unsigned(filter_row());
 	out.dots(x + 40, PANEL_Y + 54, 4, upper(picking ? m_words_now->facets[row] : m_words_now->filters), color);
 	std::string const total = with_dots(unsigned(m_visible.size()), m_words_now->thousands) + ' ' + ((m_visible.size() == 1) ? m_words_now->game : m_words_now->games);
-	out.text(face::REGULAR, 28, x + PANEL_W - 40 - out.text_width(face::REGULAR, 28, total), PANEL_Y + 54, total, SOFT);
+	out.text(face::REGULAR, 28, x + PANEL_W - 40 - out.text_width(face::REGULAR, 28, total), PANEL_Y + 54, total, skin.soft);
 
 	float const inner = x + 24, inner_w = PANEL_W - 48;
 	auto const line =
@@ -1436,8 +1445,8 @@ void front_ui::draw_filters(canvas &out) const
 					out.panel(inner, top + 3, inner_w, PANEL_ROW_H - 6, 18, color, 256);
 				float const edge = inner + inner_w - 44;
 				int const right_w = out.text_width(face::BOLD, 32, right);
-				out.text(face::BOLD, 32, edge - right_w, middle, right, lit ? INK : right_ink, alpha);
-				out.text(lit ? face::BOLD : face::REGULAR, 32, inner + 20, middle, out.fit(lit ? face::BOLD : face::REGULAR, 32, left, int(edge - right_w - inner - 50)), lit ? INK : left_ink, alpha);
+				out.text(face::BOLD, 32, edge - right_w, middle, right, lit ? skin.ink : right_ink, alpha);
+				out.text(lit ? face::BOLD : face::REGULAR, 32, inner + 20, middle, out.fit(lit ? face::BOLD : face::REGULAR, 32, left, int(edge - right_w - inner - 50)), lit ? skin.ink : left_ink, alpha);
 				return std::pair(edge - right_w, middle);
 			};
 
@@ -1447,16 +1456,16 @@ void front_ui::draw_filters(canvas &out) const
 		{
 			choice const &entry = m_choices[m_choice_top + i];
 			bool const lit = m_choice_top + i == m_choice, current = entry.value == m_filters[row];
-			auto const [start, middle] = line(i, lit, entry.label, current ? color : WHITE, with_dots(entry.count, m_words_now->thousands), SOFT, (entry.count || lit) ? 256 : 110);
+			auto const [start, middle] = line(i, lit, entry.label, current ? color : skin.text, with_dots(entry.count, m_words_now->thousands), skin.soft, (entry.count || lit) ? 256 : 110);
 			if (current)
-				out.panel(inner + inner_w - 28, middle - 6, 12, 12, 6, lit ? INK : color, 256);
+				out.panel(inner + inner_w - 28, middle - 6, 12, 12, 6, lit ? skin.ink : color, 256);
 		}
 		if (m_choices.size() > std::size_t(CHOICE_ROWS))
 		{
 			float const height = CHOICE_ROWS * PANEL_ROW_H;
 			float const thumb = std::max(height * CHOICE_ROWS / m_choices.size(), 50.0f);
-			out.panel(x + PANEL_W - 16, PANEL_ROWS_Y, 6, height, 3, WHITE, 26);
-			out.panel(x + PANEL_W - 16, PANEL_ROWS_Y + (height - thumb) * m_choice_top / (m_choices.size() - CHOICE_ROWS), 6, thumb, 3, WHITE, 150);
+			out.panel(x + PANEL_W - 16, PANEL_ROWS_Y, 6, height, 3, skin.text, 26);
+			out.panel(x + PANEL_W - 16, PANEL_ROWS_Y + (height - thumb) * m_choice_top / (m_choices.size() - CHOICE_ROWS), 6, thumb, 3, skin.text, 150);
 		}
 		return;
 	}
@@ -1467,7 +1476,7 @@ void front_ui::draw_filters(canvas &out) const
 		front_filter const which = m_style.filters[i];
 		std::string const &wanted = m_filters[unsigned(which)];
 		std::string const value = out.fit(face::BOLD, 32, choice_label(which, wanted), 520);
-		auto const [start, middle] = line(int(i), lit, m_words_now->facets[unsigned(which)], SOFT, value, wanted.empty() ? WHITE : color, 256);
+		auto const [start, middle] = line(int(i), lit, m_words_now->facets[unsigned(which)], skin.soft, value, wanted.empty() ? skin.text : color, 256);
 		if (lit)
 		{
 			// what LEFT and RIGHT are for
@@ -1475,8 +1484,8 @@ void front_ui::draw_filters(canvas &out) const
 			for (int column = 0; column < 4; column++)
 				for (int at = -column; at <= column; at++)
 				{
-					out.square(out.px(start - 28) + column * dot, out.px(middle) + at * dot - dot / 2, dot, INK);
-					out.square(out.px(inner + inner_w - 18) - column * dot, out.px(middle) + at * dot - dot / 2, dot, INK);
+					out.square(out.px(start - 28) + column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
+					out.square(out.px(inner + inner_w - 18) - column * dot, out.px(middle) + at * dot - dot / 2, dot, skin.ink);
 				}
 		}
 	}

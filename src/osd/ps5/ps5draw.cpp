@@ -23,6 +23,8 @@
 #include <cctype>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <utility>
 
 
 namespace front_draw {
@@ -50,7 +52,14 @@ public:
 		std::vector<unsigned char> cover;
 	};
 
-	explicit type_face(unsigned char const *data) { stbtt_InitFont(&m_info, data, stbtt_GetFontOffsetForIndex(data, 0)); }
+	// [other] has the letters this one lacks
+	explicit type_face(unsigned char const *data, type_face *other = nullptr)
+		: m_other(other)
+	{
+		m_good = stbtt_InitFont(&m_info, data, std::max(stbtt_GetFontOffsetForIndex(data, 0), 0)) != 0;
+	}
+
+	bool good() const { return m_good; }
 
 	float ascent(int size) const
 	{
@@ -61,6 +70,8 @@ public:
 
 	glyph const &get(char32_t ch, int size)
 	{
+		if (m_other && !stbtt_FindGlyphIndex(&m_info, int(ch)))
+			return m_other->get(ch, size);
 		auto const [found, added] = m_glyphs.try_emplace((std::uint64_t(size) << 32) | ch);
 		glyph &g = found->second;
 		if (added)
@@ -84,13 +95,61 @@ public:
 
 private:
 	stbtt_fontinfo m_info;
+	type_face *const m_other;
+	bool m_good = false;
 	std::map<std::uint64_t, glyph> m_glyphs;
 };
 
-type_face &typeface(face which)
+type_face &built_in(face which)
 {
 	static type_face regular(FONT_ROBOTO_REGULAR), bold(FONT_ROBOTO_BOLD);
 	return (which == face::BOLD) ? bold : regular;
+}
+
+// the ones of a theme, by face: the file, and what is made of it
+std::string g_font_files[2];
+std::unique_ptr<type_face> g_fonts[2];
+
+type_face &typeface(face which)
+{
+	type_face *const own = g_fonts[int(which)].get();
+	return own ? *own : built_in(which);
+}
+
+unsigned big_endian(std::string const &data, std::size_t at, unsigned count)
+{
+	unsigned value = 0;
+	for (unsigned i = 0; i < count; i++)
+		value = (value << 8) | static_cast<unsigned char>(data[at + i]);
+	return value;
+}
+
+// the reader trusts what it is given: at least every table must be whole, and
+// the ones it cannot do without must be there
+bool is_font(std::string const &data)
+{
+	if (data.size() < 12)
+		return false;
+	unsigned const kind = big_endian(data, 0, 4), tables = big_endian(data, 4, 2);
+	if (((kind != 0x00010000) && (kind != 0x74727565) && (kind != 0x4f54544f)) || !tables || (data.size() < 12 + std::size_t(tables) * 16))
+		return false;
+	unsigned found = 0;
+	for (unsigned i = 0; i < tables; i++)
+	{
+		std::size_t const entry = 12 + std::size_t(i) * 16;
+		std::uint64_t const start = big_endian(data, entry + 8, 4), length = big_endian(data, entry + 12, 4);
+		if (start + length > data.size())
+			return false;
+		std::string_view const name = std::string_view(data).substr(entry, 4);
+		unsigned const least = (name == "head") ? 54 : (name == "hhea") ? 36 : (name == "maxp") ? 6 : (name == "cmap") ? 4 : (name == "hmtx") ? 4 : 0;
+		if (least)
+		{
+			if (length < least)
+				return false;
+			found++;
+		}
+	}
+	return found == 5;
 }
 
 font_glyph const &pixel_glyph(char32_t ch)
@@ -101,6 +160,29 @@ font_glyph const &pixel_glyph(char32_t ch)
 }
 
 } // anonymous namespace
+
+
+bool set_fonts(std::string regular, std::string bold)
+{
+	std::string files[2] = { std::move(regular), std::move(bold) };
+	for (std::string const &file : files)
+		if (!file.empty() && !is_font(file))
+			return false;
+	for (int i = 0; i < 2; i++)
+	{
+		g_fonts[i].reset();
+		// one file does for both
+		g_font_files[i] = !files[i].empty() ? files[i] : files[1 - i];
+	}
+	for (int i = 0; i < 2; i++)
+		if (!g_font_files[i].empty())
+			g_fonts[i] = std::make_unique<type_face>(reinterpret_cast<unsigned char const *>(g_font_files[i].data()), &built_in(face(i)));
+	bool const good = (!g_fonts[0] || g_fonts[0]->good()) && (!g_fonts[1] || g_fonts[1]->good());
+	if (!good)
+		for (int i = 0; i < 2; i++)
+			g_fonts[i].reset();
+	return good;
+}
 
 
 std::string upper(std::string_view text)
@@ -275,16 +357,16 @@ float draw_button(canvas &out, float x, float y, front_ui::key which)
 	static constexpr std::uint8_t CIRCLE[] = { 0x38, 0x44, 0x82, 0x82, 0x82, 0x44, 0x38 };
 	static constexpr std::uint8_t SQUARE[] = { 0xfe, 0x82, 0x82, 0x82, 0x82, 0x82, 0xfe };
 	static constexpr std::uint8_t TRIANGLE[] = { 0x10, 0x10, 0x28, 0x28, 0x44, 0x44, 0xfe };
-	std::uint8_t const *rows = CROSS;
-	std::uint32_t color = rgb(0x8fb6ff);
-	switch (which)
+	static constexpr std::uint8_t const *SHAPES[] = { CROSS, CIRCLE, SQUARE, TRIANGLE };
+	int const index = (which == front_ui::CIRCLE) ? 1 : (which == front_ui::SQUARE) ? 2 : (which == front_ui::TRIANGLE) ? 3 : 0;
+	std::uint8_t const *const rows = SHAPES[index];
+	std::uint32_t const color = skin.buttons[index];
+	if (front_image const *const own = skin.button_pictures[index].get())
 	{
-	case front_ui::CIRCLE:   rows = CIRCLE;   color = rgb(0xff7b7b); break;
-	case front_ui::SQUARE:   rows = SQUARE;   color = rgb(0xffa8e0); break;
-	case front_ui::TRIANGLE: rows = TRIANGLE; color = rgb(0x6fe7a0); break;
-	default: break;
+		out.picture(*own, out.px(x + 21) - own->width / 2, out.px(y) - own->height / 2);
+		return x + 52;
 	}
-	out.panel(x, y - 21, 42, 42, 21, 0xff000000U, 140);
+	out.panel(x, y - 21, 42, 42, 21, skin.shade, 140);
 	int const dot = std::max(out.px(3), 1);
 	int const left = out.px(x + 21) - dot * 7 / 2, top = out.px(y) - dot * 7 / 2;
 	for (int row = 0; row < 7; row++)
@@ -297,7 +379,7 @@ float draw_button(canvas &out, float x, float y, front_ui::key which)
 float draw_arrows(canvas &out, float x, float y, bool both)
 {
 	static constexpr std::uint8_t PAD[] = { 0x38, 0x28, 0xee, 0x82, 0xee, 0x28, 0x38 };
-	out.panel(x, y - 21, 42, 42, 21, 0xff000000U, 140);
+	out.panel(x, y - 21, 42, 42, 21, skin.shade, 140);
 	int const dot = std::max(out.px(3), 1);
 	int const left = out.px(x + 21) - dot * 7 / 2, top = out.px(y) - dot * 7 / 2;
 	for (int row = 0; row < 7; row++)
@@ -305,7 +387,7 @@ float draw_arrows(canvas &out, float x, float y, bool both)
 		{
 			bool const lit = (row >= 2) && (row <= 4) && ((column < 3) || (both && (column > 3)));
 			if (lit || (PAD[row] & (0x80 >> column)))
-				out.square(left + column * dot, top + row * dot, dot, lit ? YELLOW : SOFT, lit ? 256 : 130);
+				out.square(left + column * dot, top + row * dot, dot, lit ? skin.star : skin.soft, lit ? 256 : 130);
 		}
 	return x + 52;
 }
@@ -313,8 +395,8 @@ float draw_arrows(canvas &out, float x, float y, bool both)
 float draw_key_name(canvas &out, float x, float y, std::string_view name)
 {
 	float const width = out.dots_width(2, name) + 24;
-	out.panel(x, y - 21, width, 42, 21, 0xff000000U, 140);
-	out.dots(x + 13, y, 2, name, WHITE, 220);
+	out.panel(x, y - 21, width, 42, 21, skin.shade, 140);
+	out.dots(x + 13, y, 2, name, skin.text, 220);
 	return x + width + 10;
 }
 
@@ -331,18 +413,17 @@ void draw_star(canvas &out, float x, float y, std::uint32_t color, unsigned alph
 
 void draw_logo(canvas &out, float x, float y, std::string const &name, int width)
 {
-	static constexpr std::uint32_t BANDS[] = { rgb(0xfff6a0), rgb(0xffec4a), rgb(0xffd21f), rgb(0xffb01c), rgb(0xff8a1f), rgb(0xff6230), rgb(0xf0403e) };
 	int cell = 6;
 	while ((cell > 3) && (out.dots_width(cell, name) > width))
 		cell--;
 	int const size = std::max(out.px(cell), 1);
-	out.dots(x + cell / 2.0f, y + cell / 2.0f, cell, name, 0xff000000U, 150);
-	for (int band = 0; band < int(std::size(BANDS)); band++)
+	out.dots(x + cell / 2.0f, y + cell / 2.0f, cell, name, skin.shade, 150);
+	for (int band = 0; band < int(std::size(skin.logo)); band++)
 	{
 		// the capitals are seven dots high: a colour for each row
 		int const top = out.px(y) - (FONT_ASCENT * 2 - 7) * size / 2 + (FONT_ASCENT - 7 + band) * size;
 		out.clip_pixels(top, top + size);
-		out.dots(x, y, cell, name, BANDS[band]);
+		out.dots(x, y, cell, name, skin.logo[band]);
 	}
 	out.unclip();
 }
@@ -353,17 +434,17 @@ void draw_box(canvas &out, std::string const &title, std::string const &text, st
 	std::vector<std::string> const lines = out.wrap(face::REGULAR, 32, text, w - 120, 11);
 	int const h = 236 + int(lines.size()) * 44;
 	int const x = (int(out.width() * 1080.0f / out.height()) - w) / 2, y = (1080 - h) / 2;
-	out.panel(0, 0, out.width() * 1080.0f / out.height() + 1, 1081, 0, 0xff000000U, 150);
+	out.panel(0, 0, out.width() * 1080.0f / out.height() + 1, 1081, 0, skin.shade, 150);
 	out.glow(x, y, w, h, 34, 60, 0xff000000U, 200);
-	out.panel(x, y, w, h, 34, rgb(0x12131e), 256);
-	out.outline(x, y, w, h, 34, 2, WHITE, 40);
+	out.panel(x, y, w, h, 34, skin.panel, 256);
+	out.outline(x, y, w, h, 34, 2, skin.text, 40);
 	float const middle = x + w / 2.0f;
 	if (shout)
-		out.dots(middle - out.dots_width(6, title) / 2.0f, y + 72, 6, title, rgb(0xffd21f));
+		out.dots(middle - out.dots_width(6, title) / 2.0f, y + 72, 6, title, skin.star);
 	else
-		out.centered(face::BOLD, 46, middle, y + 72, out.fit(face::BOLD, 46, title, w - 120), WHITE);
+		out.centered(face::BOLD, 46, middle, y + 72, out.fit(face::BOLD, 46, title, w - 120), skin.text);
 	for (std::size_t i = 0; i < lines.size(); i++)
-		out.centered(face::REGULAR, 32, middle, y + 146 + i * 44.0f, lines[i], SOFT);
+		out.centered(face::REGULAR, 32, middle, y + 146 + i * 44.0f, lines[i], skin.soft);
 	out.centered(face::REGULAR, 28, middle, y + h - 50, hint, accent);
 }
 

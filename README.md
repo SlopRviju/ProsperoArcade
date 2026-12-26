@@ -221,16 +221,38 @@ about 1.2 GB of memory for each parallel job; if it stops, run it again and it g
 
 ## Licence and credits
 
+**The emulator is MAME, and it is the work of MAMEdev and its contributors.** This project only adds what MAME needs to
+run on a PS5. It also stands on the code of the people below; thank you all.
+
+### Code in the app
+
+| Project | By | Used for | Licence |
+| --- | --- | --- | --- |
+| [MAME](https://github.com/mamedev/mame) 0.289 | [MAMEdev and contributors](https://www.mamedev.org) | the emulator: every machine, the menus, the recompilers | GPL-2.0-or-later, most files BSD-3-Clause |
+| [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) | John Törnblom and contributors | compiler set-up, C and C++ libraries, system library stubs | GPL-3.0-or-later |
+| [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) | Mihawk-99 | converter from ELF to a PS5 module, signer, `libc.prx` generator | GPL-3.0-or-later |
+| ps5-native-app-boilerplate, in PS5_Vulkan | BlackBearReloaded | the basis of the native app tooling | GPL-3.0-or-later |
+| [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | the Mbed TLS contributors | HTTPS | Apache-2.0 or GPL-2.0-or-later |
+| [LLVM](https://llvm.org) libc++, libc++abi, libunwind | the LLVM project | C++ library | Apache-2.0 with LLVM exception |
+| [stb_image, stb_truetype](https://github.com/nothings/stb) | Sean Barrett | pictures and fonts in the game list | MIT or public domain |
+| [RapidJSON](https://rapidjson.org) | Tencent and Milo Yip | JSON | MIT |
+| [asmjit](https://asmjit.com) | Petr Kobalicek and the AsmJit authors | MAME's native recompilers | zlib |
+| [Roboto](https://github.com/googlefonts/roboto) | Google | font | Apache-2.0 |
+
+MAME brings more libraries with it (SQLite, Lua, FLAC, zlib, Zstandard, expat, pugixml, ymfm and others): they are all in
+[THIRD_PARTY.md](THIRD_PARTY.md), with versions, licences and the changes made to MAME.
+
+### Knowledge and services
+
+- [OnionHEN](https://github.com/aydencharles/onionHEN) by aydencharles, and etaHEN by LightningMods and contributors: the
+  jailbreak-on-demand request this app makes at start
+- [ArcadeDB](https://adb.arcadeitalia.net) by Motoschifo: pictures and descriptions of the games
+- the PS5 homebrew scene, for the research all of this rests on
+
+### Licence
+
 MAME as a whole is GPL-2.0-or-later. The PS5 layer is BSD-3-Clause, like most of MAME. The compiled app also contains
-GPL-3.0-or-later code, so **the released builds are under [GPL-3.0-or-later](LICENSE)**. There is no warranty.
+GPL-3.0-or-later code, so **the released builds are under [GPL-3.0-or-later](LICENSE)**. The licences of all the parts are in
+the `licenses/` folder of every build. There is no warranty.
 
-This would not exist without:
-
-- [MAME](https://github.com/mamedev/mame), by MAMEdev and its contributors
-- [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk), by John Törnblom and contributors
-- [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan), by Mihawk-99, and the native app tooling by BlackBearReloaded
-- [Mbed TLS](https://github.com/Mbed-TLS/mbedtls), [Roboto](https://github.com/googlefonts/roboto) and
-  [stb](https://github.com/nothings/stb)
-- [ArcadeDB](https://adb.arcadeitalia.net), by Motoschifo, for pictures and descriptions
-
-[THIRD_PARTY.md](THIRD_PARTY.md) has the complete list, with versions, licences and the changes made to MAME.
+Is your work here without your name, or with the wrong licence? Please open an issue and it will be corrected.
