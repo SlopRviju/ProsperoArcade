@@ -1,0 +1,13 @@
+/*
+ * MAME for PS5 - symbol visibility for the title module
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The title converter refuses exports, so nothing MAME or libc++ defines
+ * (operator new/delete included, which libc's module also defines) may
+ * become a dynamic symbol.  _start is the entry point, not an export.
+ */
+
+{
+    local:
+        *;
+};

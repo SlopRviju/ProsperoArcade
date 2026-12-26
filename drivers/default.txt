@@ -1,0 +1,5 @@
+# Drivers built by tools/build.sh when neither FULL=1 nor SOURCES is given.
+# One MAME source file per line (relative to the MAME tree); a driver
+# brings in the devices it needs.  FULL=1 builds every driver instead.
+
+src/mame/pacman/pacman.cpp

@@ -1,0 +1,11 @@
+# builds, and the logs of builds
+/dist/
+*.log
+__pycache__/
+
+# ProsperoFront is a repository of its own
+/frontend/
+
+# only on the author's machine: sources read as a reference, private artwork
+/refs/
+/local/
