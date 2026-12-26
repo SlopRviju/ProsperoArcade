@@ -118,6 +118,7 @@ struct front_style
 			front_filter::ROMS, front_filter::KIND, front_filter::SYSTEM, front_filter::MAKER, front_filter::YEAR,
 			front_filter::WORKING, front_filter::CLONE, front_filter::SCREEN, front_filter::DISK, front_filter::SAVES };
 	std::vector<front_shot> shots{ front_shot::INGAME, front_shot::TITLE, front_shot::MARQUEE, front_shot::CABINET, front_shot::FLYER };
+	std::vector<front_shot> set_shots{};    // for ROM sets among other games: a cabinet has no box; [shots] when empty
 	bool inside = false;                // there is a screen to go back to, and favourites
 	bool in_order = false;              // the games are sorted already
 	std::string where_to{};             // what to do when there are no games
@@ -182,6 +183,7 @@ public:
 	void draw(std::uint32_t *frame, int width, int height, bool launching = false);
 
 	front_game const *selected() const;
+	front_shot shot() const { return shots()[shot_index()]; }
 	bool select_game(std::string const &key);
 	void set_favourite(std::string const &key, bool favourite);
 	void open_search();
@@ -223,6 +225,8 @@ private:
 	void update_choices(unsigned pressed);
 	void update_settings(unsigned pressed);
 	void select(int index);
+	std::vector<front_shot> const &shots() const;
+	unsigned shot_index() const;
 	void jump_letter(int direction);
 	unsigned key_presses(unsigned held, std::uint64_t now);
 	void update_list(unsigned pressed, action &result);
@@ -258,7 +262,7 @@ private:
 	bool m_any_present = false;
 	int m_selected = 0;
 	int m_top = 0;
-	unsigned m_shot = 0;                // index into the style's
+	unsigned m_shot = 0;                // index into shots()
 
 	mode m_mode = mode::LIST;
 	std::string m_message_title;

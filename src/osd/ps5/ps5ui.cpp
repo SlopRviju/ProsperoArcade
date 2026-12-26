@@ -512,6 +512,21 @@ front_game const *front_ui::selected() const
 }
 
 
+// the pictures the selected game can have
+std::vector<front_shot> const &front_ui::shots() const
+{
+	front_game const *const game = selected();
+	return (game && !game->rom.empty() && !m_style.set_shots.empty()) ? m_style.set_shots : m_style.shots;
+}
+
+
+// a filter can put another kind of game under the selection
+unsigned front_ui::shot_index() const
+{
+	return (m_shot < shots().size()) ? m_shot : 0;
+}
+
+
 void front_ui::select(int index)
 {
 	index = std::clamp(index, 0, std::max(int(m_visible.size()) - 1, 0));
@@ -679,7 +694,7 @@ void front_ui::update_list(unsigned pressed, action &result)
 		jump_letter(1);
 
 	if (pressed & SQUARE)
-		m_shot = (m_shot + 1) % unsigned(m_style.shots.size());
+		m_shot = (shot_index() + 1) % unsigned(shots().size());
 	if ((pressed & TRIANGLE) && !m_games.empty())
 		open_search();
 	if (pressed & CIRCLE)
@@ -1278,13 +1293,13 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 	std::uint32_t const color = accent();
 
 	// which picture this is
-	char const *const shot = m_words_now->shots[unsigned(m_style.shots[m_shot])];
-	int const shots = int(m_style.shots.size());
-	out.dots(CARD_X + 4, 104, 3, shot, color);
-	for (int i = 0; i < shots; i++)
+	char const *const label = m_words_now->shots[unsigned(shot())];
+	int const count = int(shots().size());
+	out.dots(CARD_X + 4, 104, 3, label, color);
+	for (int i = 0; i < count; i++)
 	{
-		bool const lit = i == int(m_shot);
-		out.panel(CARD_X + CARD_W - (shots - i) * 24, 97, 14, 14, 3, lit ? color : skin.text, lit ? 256 : 60);
+		bool const lit = i == int(shot_index());
+		out.panel(CARD_X + CARD_W - (count - i) * 24, 97, 14, 14, 3, lit ? color : skin.text, lit ? 256 : 60);
 	}
 
 	// the tube takes the picture's shape
@@ -1604,7 +1619,7 @@ void front_ui::draw(std::uint32_t *frame, int width, int height, bool launching)
 	canvas const out(frame, width, height);
 	front_card card;
 	if (selected())
-		card = m_cards.get(*selected(), m_style.shots[m_shot], out.px(CARD_W), out.px(SHOT_H));
+		card = m_cards.get(*selected(), shot(), out.px(CARD_W), out.px(SHOT_H));
 
 	update_backdrop(width, height, card);
 	if (card.image && (m_tube_source != card.image))
