@@ -9,6 +9,8 @@ code when the jailbreak allows it.
 - every system of MAME 0.289
 - its own game list, with filters, search, pictures and descriptions
 - 4K output, with a choice of scalers for the game's picture
+- an arcade monitor's look (scan lines, phosphors, round corners, curved glass) and a bezel for every game
+- a [pause menu](#the-pause-menu) to change game without closing the app
 - native recompilers (JIT) for the heavy machines, such as Killer Instinct
 - up to four DualSense controllers, one for each signed-in user
 - an on-screen keyboard inside MAME's menus, and the interface in the console's language
@@ -42,7 +44,7 @@ Several emulators on the same console? [ProsperoFront](../../../ProsperoFront) p
 
 ## Installation
 
-1. Download `ProsperoArcade-v1.1.0.zip` from the [Releases](../../releases) page and unpack it. You get a folder named
+1. Download `ProsperoArcade-v1.2.0.zip` from the [Releases](../../releases) page and unpack it. You get a folder named
    `PPSA99289`.
 2. Copy the whole folder to where your jailbreak looks for apps, for example `/data/homebrew/PPSA99289`. FTP or a USB
    drive are both fine.
@@ -115,7 +117,20 @@ Some games also need the BIOS set of their system (for example `neogeo.zip`) in 
 | **Touchpad click** | insert a coin |
 | **OPTIONS** | start |
 | **L3 + R3** | open or close MAME's menu |
-| **OPTIONS + touchpad click** | leave the game (asks first) |
+| **OPTIONS + touchpad click** | pause, with a menu: see below |
+
+### The pause menu
+
+**OPTIONS + touchpad click** stops the game and opens a menu beside it:
+
+- **Continue**: Circle does the same
+- **Change game**: opens the game list without closing the app, even when the game was started from ProsperoFront
+- **Picture**: the settings [below](#4k-and-picture-settings), changed with left and right while the game's picture shows
+  the result
+- **Back to ProsperoFront**, or **Quit ProsperoArcade** when it was not started from there
+
+Changing game or leaving ends the one that is running. To go on from the same point another time, save it first in MAME's
+menu, for the games that can.
 
 ### In MAME's menus
 
@@ -145,7 +160,7 @@ Only the name of the selected game's ROM set is sent. `ps5_artwork 0` turns down
 
 ## 4K and picture settings
 
-Press **right** in the game list. Inside a game the same two settings are in MAME's menu (**L3 + R3**), under *Slider
+Press **right** in the game list. Inside a game the same settings are in the pause menu, and in MAME's (**L3 + R3**), under *Slider
 Controls*, where you see the difference at once. [ProsperoFront](../../../ProsperoFront) has them too: press **right** in
 its list of arcade games.
 
@@ -155,6 +170,10 @@ its list of arcade games.
 | Game picture | **Sharp** | square pixels, all of the same size |
 | | Smooth | blends the pixels into each other (bicubic) |
 | | Rounded | rounds the stairs on the outlines (Scale2x), then blends; for games drawn by hand |
+| Arcade screen | **Off** | the picture as it is, with square corners |
+| | Flat CRT | a cabinet's monitor: scan lines, coloured phosphors and round corners |
+| | Curved CRT | the same on bent glass, a little darker towards the corners |
+| Bezel | **Off**, On | the monitor's frame around a slightly smaller picture |
 
 - The games themselves keep their original resolution, usually about 320 x 240: this is upscaling, not a re-rendering
   with more detail. Vector games, artwork and text do gain detail.
@@ -162,6 +181,20 @@ its list of arcade games.
 - If the console does not grant a 4K display, the app uses 1080p.
 - If you start the app at 1080p and then choose 4K, it takes effect the next time you open the app.
 - No picture at all? Put `ps5_resolution 1080p` in `mame.ini`.
+- *Arcade screen* works together with *Game picture*. On a monitor that stands on its side the scan lines are upright, as
+  in the cabinet. It leaves games with an LCD and vector games as they are.
+
+### Bezels
+
+With *Bezel* on, the first of these that exists is shown:
+
+1. MAME's own artwork, in the `artwork/` folder of the home folder (`kinst.zip`), when it has a bezel
+2. your picture: `bezels/kinst.png` in the home folder, a PNG with a see-through window in the middle, usually
+   1920 x 1080. The game goes in the window. A clone without one uses that of the original game (`kinst.png` for `kinst13`)
+3. one made on the spot: a monitor's frame, with the game's flyer and cabinet beside it. They are the pictures of the
+   game list; the ones that are missing are downloaded from ArcadeDB the first time, unless `ps5_artwork` is 0
+
+No bezels or pictures of games come with ProsperoArcade.
 
 ## Settings
 
@@ -173,6 +206,8 @@ MAME's settings are all in its own menu, and are kept in `mame.ini` in the home 
 | `ps5_artwork` | 1 | 0 downloads no pictures |
 | `ps5_resolution` | 4k | `4k` or `1080p` |
 | `ps5_filter` | sharp | `sharp`, `smooth` or `rounded` |
+| `ps5_tube` | off | the arcade screen: `off`, `flat` or `curved` |
+| `ps5_bezel` | 0 | 1 shows a bezel |
 | `drc_use_c` | 0 if the JIT works | 1 uses the slower portable recompiler |
 | `language` | the console's | name of a folder in `PPSA99289/language`, for example `Italian` |
 
@@ -223,17 +258,19 @@ about 1.2 GB of memory for each parallel job; if it stops, run it again and it g
 | --- | --- |
 | `src/osd/ps5/ps5main.cpp` | start-up, options, home folder, request to the jailbreak, JIT check |
 | `src/osd/ps5/ps5video.*`, `ps5display.*` | picture: settings, frames, the console's display buffers |
-| `src/osd/ps5/ps5raster.*`, `ps5pool.h` | drawing and scaling, on several threads |
+| `src/osd/ps5/ps5raster.*`, `ps5pool.h` | drawing, scaling and the arcade screen, on several threads |
+| `src/osd/ps5/ps5bezel.*`, `ps5tube.h` | bezels, and the shape of the screen's glass |
 | `src/osd/ps5/ps5sound.cpp`, `ps5input.cpp` | sound and controllers |
 | `src/osd/ps5/ps5lib.cpp` | memory and JIT |
 | `src/osd/ps5/ps5front.*`, `ps5ui.*`, `ps5draw.*`, `ps5catalog.*` | game list |
 | `src/osd/ps5/ps5art.*`, `ps5net.cpp` | pictures, HTTPS client |
 | `src/osd/ps5/ps5text.*` | on-screen keyboard |
+| `src/osd/ps5/ps5pause.*` | pause menu |
 | `scripts/src/osd/` | build rules for MAME's build system |
 | `patches/`, `tools/patch_mame.py` | changes to MAME's own files |
 | `tools/make_title.sh`, `tools/title/` | packaging as an app |
 | `tools/make_art.py` | icon and background |
-| `tools/preview/` | draws the game list, and checks the scalers, on a PC |
+| `tools/preview/` | draws the game list, and checks the scalers, the arcade screen and the bezels, on a PC |
 
 </details>
 

@@ -24,6 +24,36 @@
 void ps5_prepare_pads();
 
 
+// what is held, the left stick included, as front_ui's keys
+inline unsigned front_keys(ScePadData const &data)
+{
+	static constexpr std::pair<std::uint32_t, unsigned> KEYS[] = {
+			{ SCE_PAD_BUTTON_UP, front_ui::UP },
+			{ SCE_PAD_BUTTON_DOWN, front_ui::DOWN },
+			{ SCE_PAD_BUTTON_LEFT, front_ui::LEFT },
+			{ SCE_PAD_BUTTON_RIGHT, front_ui::RIGHT },
+			{ SCE_PAD_BUTTON_CROSS, front_ui::CROSS },
+			{ SCE_PAD_BUTTON_CIRCLE, front_ui::CIRCLE },
+			{ SCE_PAD_BUTTON_SQUARE, front_ui::SQUARE },
+			{ SCE_PAD_BUTTON_TRIANGLE, front_ui::TRIANGLE },
+			{ SCE_PAD_BUTTON_L1, front_ui::L1 },
+			{ SCE_PAD_BUTTON_R1, front_ui::R1 },
+			{ SCE_PAD_BUTTON_L2, front_ui::L2 },
+			{ SCE_PAD_BUTTON_R2, front_ui::R2 },
+			{ SCE_PAD_BUTTON_OPTIONS, front_ui::OPTIONS } };
+
+	unsigned result = 0;
+	for (auto const &[button, key] : KEYS)
+		if (data.buttons & button)
+			result |= key;
+	if (data.left_y < 64) result |= front_ui::UP;
+	if (data.left_y > 192) result |= front_ui::DOWN;
+	if (data.left_x < 64) result |= front_ui::LEFT;
+	if (data.left_x > 192) result |= front_ui::RIGHT;
+	return result;
+}
+
+
 // every signed-in user's pad; MAME opens them itself, so these are closed
 // before a game starts
 class front_pads
@@ -56,21 +86,6 @@ public:
 
 	unsigned held() const
 	{
-		static constexpr std::pair<std::uint32_t, unsigned> KEYS[] = {
-				{ SCE_PAD_BUTTON_UP, front_ui::UP },
-				{ SCE_PAD_BUTTON_DOWN, front_ui::DOWN },
-				{ SCE_PAD_BUTTON_LEFT, front_ui::LEFT },
-				{ SCE_PAD_BUTTON_RIGHT, front_ui::RIGHT },
-				{ SCE_PAD_BUTTON_CROSS, front_ui::CROSS },
-				{ SCE_PAD_BUTTON_CIRCLE, front_ui::CIRCLE },
-				{ SCE_PAD_BUTTON_SQUARE, front_ui::SQUARE },
-				{ SCE_PAD_BUTTON_TRIANGLE, front_ui::TRIANGLE },
-				{ SCE_PAD_BUTTON_L1, front_ui::L1 },
-				{ SCE_PAD_BUTTON_R1, front_ui::R1 },
-				{ SCE_PAD_BUTTON_L2, front_ui::L2 },
-				{ SCE_PAD_BUTTON_R2, front_ui::R2 },
-				{ SCE_PAD_BUTTON_OPTIONS, front_ui::OPTIONS } };
-
 		unsigned result = 0;
 		for (int const handle : m_handles)
 		{
@@ -78,13 +93,7 @@ public:
 			std::memset(&data, 0, sizeof(data));
 			if (scePadReadState(handle, &data) || !data.connected)
 				continue;
-			for (auto const &[button, key] : KEYS)
-				if (data.buttons & button)
-					result |= key;
-			if (data.left_y < 64) result |= front_ui::UP;
-			if (data.left_y > 192) result |= front_ui::DOWN;
-			if (data.left_x < 64) result |= front_ui::LEFT;
-			if (data.left_x > 192) result |= front_ui::RIGHT;
+			result |= front_keys(data);
 		}
 		return result;
 	}

@@ -5,7 +5,8 @@
 //
 //  Looked for on disk first: MAME's own artwork folders in the
 //  home directory (snap, titles, marquees, cabinets, flyers),
-//  then <home>/frontend/<rom>.  What is missing is asked to
+//  then where ProsperoFront keeps them, then
+//  <home>/frontend/<rom>.  What is missing is asked to
 //  ArcadeDB (adb.arcadeitalia.net) by ROM name and kept there,
 //  so a game is downloaded once.  An empty file records that
 //  ArcadeDB has nothing.
@@ -36,6 +37,7 @@
 namespace {
 
 constexpr char const *SERVER = "https://adb.arcadeitalia.net/";
+constexpr char const *FRONT_MEDIA = "/data/prosperofront/media/mame/";  // the standalone frontend's
 
 constexpr std::size_t MAX_JSON = 2U << 20;
 constexpr std::size_t MAX_PICTURE = 24U << 20;
@@ -50,16 +52,17 @@ struct shot_names
 	char const *field;                  // in ArcadeDB's answer
 	char const *file;                   // in the cache
 	char const *folder;                 // MAME's artwork folder
+	char const *front;                  // in ProsperoFront's
 	bool screen;                        // a screenshot: goes in a monitor's proportions
 };
 
 constexpr shot_names SHOTS[unsigned(front_shot::COUNT)] = {
-		{ "url_image_ingame",  "ingame.png",  "snap",     true },
-		{ "url_image_title",   "title.png",   "titles",   true },
-		{ "url_image_marquee", "marquee.png", "marquees", false },
-		{ "url_image_cabinet", "cabinet.png", "cabinets", false },
-		{ "url_image_flyer",   "flyer.png",   "flyers",   false },
-		{ "url_image_box",     "box.png",     "boxes",    false } };  // never asked for
+		{ "url_image_ingame",  "ingame.png",  "snap",     "snap",    true },
+		{ "url_image_title",   "title.png",   "titles",   "title",   true },
+		{ "url_image_marquee", "marquee.png", "marquees", "marquee", false },
+		{ "url_image_cabinet", "cabinet.png", "cabinets", "cabinet", false },
+		{ "url_image_flyer",   "flyer.png",   "flyers",   "flyer",   false },
+		{ "url_image_box",     "box.png",     "boxes",    "box",     false } };  // never asked for
 
 
 bool read_file(std::string const &path, std::string &data)
@@ -199,7 +202,7 @@ std::shared_ptr<front_image const> resize(bitmap_argb32 const &source, int width
 }
 
 
-std::shared_ptr<front_image const> decode(std::string const &data, bool screen, bool vertical, int max_width, int max_height)
+bool read_png(std::string const &data, bitmap_argb32 &bitmap)
 {
 	// the size is at a fixed place, so a hostile one is refused before decoding
 	auto const number =
@@ -211,14 +214,20 @@ std::shared_ptr<front_image const> decode(std::string const &data, bool screen, 
 				return value;
 			};
 	if ((data.size() < 33) || std::memcmp(data.data(), "\x89PNG\r\n\x1a\n", 8))
-		return nullptr;
+		return false;
 	std::uint64_t const pixels = number(16) * number(20);
 	if (!pixels || (pixels > MAX_PIXELS) || (number(16) > 16384) || (number(20) > 16384))
-		return nullptr;
+		return false;
 
 	util::random_read::ptr const stream = util::ram_read(data.data(), data.size());
+	return stream && !util::png_read_bitmap(*stream, bitmap) && bitmap.valid();
+}
+
+
+std::shared_ptr<front_image const> decode(std::string const &data, bool screen, bool vertical, int max_width, int max_height)
+{
 	bitmap_argb32 bitmap;
-	if (!stream || util::png_read_bitmap(*stream, bitmap) || !bitmap.valid())
+	if (!read_png(data, bitmap))
 		return nullptr;
 
 	// arcade pixels are not square: a screenshot fills a 4:3 monitor, unless
@@ -236,6 +245,26 @@ std::shared_ptr<front_image const> decode(std::string const &data, bool screen, 
 }
 
 } // anonymous namespace
+
+
+std::shared_ptr<front_image const> ps5_read_picture(std::string const &path)
+{
+	std::string data;
+	bitmap_argb32 bitmap;
+	if (!read_file(path, data) || !read_png(data, bitmap))
+		return nullptr;
+	auto result = std::make_shared<front_image>();
+	result->width = bitmap.width();
+	result->height = bitmap.height();
+	result->pixels.reserve(std::size_t(result->width) * result->height);
+	for (int y = 0; y < result->height; y++)
+		for (int x = 0; x < result->width; x++)
+		{
+			std::uint32_t const pixel = bitmap.pix(y, x);
+			result->pixels.push_back((pixel & 0xff00ff00U) | ((pixel >> 16) & 0xff) | ((pixel & 0xff) << 16));
+		}
+	return result;
+}
 
 
 ps5_artwork::ps5_artwork(std::string const &home, bool italian, bool download)
@@ -366,6 +395,7 @@ std::shared_ptr<front_image const> ps5_artwork::find_picture(request const &what
 	std::string const paths[] = {
 			m_home + "/" + names.folder + "/" + what.rom + ".png",
 			m_home + "/" + names.folder + "/" + what.rom + "/0000.png",
+			std::string(FRONT_MEDIA) + names.front + "/" + what.rom + ".png",
 			cache_path(what.rom, names.file) };
 	known_missing = false;
 	for (std::string const &path : paths)
@@ -375,7 +405,7 @@ std::shared_ptr<front_image const> ps5_artwork::find_picture(request const &what
 			continue;
 		if (auto image = decode(data, names.screen, what.vertical, what.max_width, what.max_height))
 			return image;
-		if (&path == &paths[2])
+		if (&path == &paths[3])
 			known_missing = true;       // empty, or nothing we can show
 	}
 	return nullptr;

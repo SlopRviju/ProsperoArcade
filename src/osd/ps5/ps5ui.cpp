@@ -34,6 +34,8 @@ namespace {
 // the list
 constexpr int LIST_X = 72, LIST_Y = 162, LIST_W = 852, ROW_H = 74, ROWS = 10;
 constexpr int LIST_H = ROWS * ROW_H;
+constexpr int STAGE_LIST_X = 98, STAGE_LIST_W = 624, STAGE_FOOTER_Y = 1034;    // with a stage behind
+constexpr int CAPTION_X = 1340, CAPTION_W = 1040;
 // the game: its picture on a 4:3 screen, then what is known about it
 constexpr int CARD_X = 984, CARD_W = 840, SHOT_Y = 142, SHOT_H = 630;
 constexpr int FOOTER_Y = 1012, CHIPS_Y = 130;
@@ -75,7 +77,7 @@ struct front_ui::words
 	// no and yes
 	char const *working_is[2], *clone_is[2], *vertical_is[2], *disk_is[2], *saves_is[2], *favourite_is[2];
 	char const *sold;
-	char const *settings;
+	char const *settings, *turn;
 
 	static words const &pick(bool italian);
 };
@@ -98,7 +100,7 @@ front_ui::words const &front_ui::words::pick(bool italian)
 			{ "Available", "Unavailable", "No ROMs needed" },
 			{ "Arcade", "Consoles and computers", "Handhelds and TV games", "Slot machines", "Pinball" },
 			{ "Not working", "Working" }, { "Originals only", "Clones only" }, { "Horizontal", "Vertical" },
-			{ "Not needed", "Needed" }, { "Not supported", "Supported" }, { "The others", "Favourites only" }, "As sold", "Video" };
+			{ "Not needed", "Needed" }, { "Not supported", "Supported" }, { "The others", "Favourites only" }, "As sold", "Video", "Turn the box" };
 	static constexpr words ITALIAN = {
 			"gioco", "giochi", "trovato", "trovati", "Gioca", "Cerca", "Immagine", "Mostra tutti", "Esci", "Menu MAME", "Pagina",
 			"Sistemi", "Preferito", "INSERT COIN", "CARICAMENTO...", "NESSUNA IMMAGINE", "IMMAGINI OFFLINE", "Non funziona bene", "giocatore", "giocatori",
@@ -114,7 +116,7 @@ front_ui::words const &front_ui::words::pick(bool italian)
 			{ "Disponibili", "Non disponibili", "Senza ROM" },
 			{ "Arcade", "Console e computer", "Portatili e giochi TV", "Slot machine", "Flipper" },
 			{ "Non funzionanti", "Funzionanti" }, { "Solo originali", "Solo cloni" }, { "Orizzontale", "Verticale" },
-			{ "Non richiesto", "Richiesto" }, { "Non supportati", "Supportati" }, { "Gli altri", "Solo preferiti" }, "Originale", "Video" };
+			{ "Non richiesto", "Richiesto" }, { "Non supportati", "Supportati" }, { "Gli altri", "Solo preferiti" }, "Originale", "Video", "Gira la scatola" };
 	return italian ? ITALIAN : ENGLISH;
 }
 
@@ -439,29 +441,51 @@ void front_ui::set_scene(std::shared_ptr<front_image const> scene)
 
 void front_ui::set_games(std::vector<front_game> games, std::vector<std::string> folders)
 {
-	std::string const keep = selected() ? selected()->key() : std::string();
-	m_folders = std::move(folders);
+	set_list(arrange(std::move(games), m_style.in_order), std::move(folders));
+}
 
+
+front_ui::game_list front_ui::arrange(std::vector<front_game> games, bool in_order)
+{
 	std::vector<std::pair<key_text, unsigned> > order;
 	order.reserve(games.size());
 	for (unsigned i = 0; i < games.size(); i++)
 		order.emplace_back(key_text{ upper(games[i].rom), upper(games[i].title) }, i);
-	if (!m_style.in_order)
+	if (!in_order)
 		std::stable_sort(order.begin(), order.end(), [] (auto const &a, auto const &b) { return a.first.title < b.first.title; });
-	m_games.clear();
-	m_games.reserve(games.size());
-	m_keys.clear();
-	m_keys.reserve(games.size());
-	m_any_present = false;
+	game_list result;
+	result.games.reserve(games.size());
+	result.keys.reserve(games.size());
 	for (auto &[key, index] : order)
 	{
-		m_any_present = m_any_present || (games[index].roms == front_roms::PRESENT);
-		m_keys.push_back(std::move(key));
-		m_games.push_back(std::move(games[index]));
+		result.any_present = result.any_present || (games[index].roms == front_roms::PRESENT);
+		result.keys.push_back(std::move(key));
+		result.games.push_back(std::move(games[index]));
 	}
+	return result;
+}
 
+
+void front_ui::set_list(game_list list, std::vector<std::string> folders)
+{
+	std::string const keep = selected() ? selected()->key() : std::string();
+	m_folders = std::move(folders);
+	m_games = std::move(list.games);
+	m_keys = std::move(list.keys);
+	m_any_present = list.any_present;
 	filter();
 	select_game(keep);
+}
+
+
+front_ui::game_list front_ui::take_games()
+{
+	game_list result{ std::move(m_games), std::move(m_keys), m_any_present };
+	m_games.clear();
+	m_keys.clear();
+	m_visible.clear();
+	m_any_present = false;
+	return result;
 }
 
 
@@ -535,6 +559,7 @@ void front_ui::select(int index)
 		m_selected = index;
 		m_selected_at = m_now;
 		m_shot = 0;
+		m_turned = false;
 	}
 	m_top = std::clamp(m_top, m_selected - ROWS + 1, m_selected);
 	m_top = std::clamp(m_top, 0, std::max(int(m_visible.size()) - ROWS, 0));
@@ -693,8 +718,10 @@ void front_ui::update_list(unsigned pressed, action &result)
 	if (pressed & R2)
 		jump_letter(1);
 
-	if (pressed & SQUARE)
+	if ((pressed & SQUARE) && !staged())
 		m_shot = (shot_index() + 1) % unsigned(shots().size());
+	else if ((pressed & SQUARE) && can_turn())
+		m_turned = !m_turned;
 	if ((pressed & TRIANGLE) && !m_games.empty())
 		open_search();
 	if (pressed & CIRCLE)
@@ -1139,16 +1166,27 @@ std::uint32_t front_ui::accent() const
 //  drawing
 //============================================================
 
+int front_ui::list_x() const { return staged() ? STAGE_LIST_X : LIST_X; }
+int front_ui::list_w() const { return staged() ? STAGE_LIST_W : LIST_W; }
+int front_ui::footer_y() const { return staged() ? STAGE_FOOTER_Y : FOOTER_Y; }
+
+
 void front_ui::draw_header(canvas &out) const
 {
-	draw_logo(out, 96, 74, m_style.logo, 580);
+	int const LIST_X = list_x(), LIST_W = list_w();
+	if (!out.in_sight(0, out.px(CHIPS_Y + 40)))
+		return;
+	if (staged())
+		out.text(face::BOLD, 40, LIST_X - 2, 74, out.fit(face::BOLD, 40, m_style.logo, 900), skin.text);
+	else
+		draw_logo(out, 96, 74, m_style.logo, 580);
 
 	if (m_games.empty() || (m_mode == mode::FILTERS) || (m_mode == mode::CHOICES))
 		return;                         // the panel says it all
 	std::uint32_t const color = accent();
 	std::string const text = with_dots(unsigned(m_visible.size()), m_words_now->thousands) + ' '
 			+ (m_query.empty() ? ((m_visible.size() == 1) ? m_words_now->game : m_words_now->games) : ((m_visible.size() == 1) ? m_words_now->found_one : m_words_now->found));
-	float right = LIST_X + LIST_W - 24;
+	float right = staged() ? (out.width() * 1080.0f / out.height() - 96) : (LIST_X + LIST_W - 24);
 	right -= out.text_width(face::REGULAR, 28, text);
 	out.text(face::REGULAR, 28, right, 74, text, skin.soft);
 
@@ -1198,6 +1236,7 @@ void front_ui::draw_header(canvas &out) const
 
 void front_ui::draw_list(canvas &out) const
 {
+	int const LIST_X = list_x(), LIST_W = list_w();
 	if (m_visible.empty() && m_query.empty() && !m_any_present && (m_games.empty() || default_filters()))
 	{
 		out.text(face::BOLD, 56, 96, 250, m_words_now->no_games, skin.text);
@@ -1230,10 +1269,17 @@ void front_ui::draw_list(canvas &out) const
 		return;
 	}
 
+	if (staged())
+	{
+		float const h = std::min(int(m_visible.size()), ROWS) * ROW_H + 32;
+		out.panel(LIST_X - 18, LIST_Y - 16, LIST_W + 36, h, 30, skin.panel, 212);
+		out.outline(LIST_X - 18, LIST_Y - 16, LIST_W + 36, h, 30, 1.5f, skin.text, 32);
+	}
 	out.clip(LIST_Y - 40, LIST_Y + LIST_H + 40);
 	float const bar_y = LIST_Y + (m_bar - m_scroll) * ROW_H;
 	std::uint32_t const color = accent();
-	out.glow(LIST_X, bar_y + 3, LIST_W, ROW_H - 6, 20, 34, color, 90);
+	if (!staged())
+		out.glow(LIST_X, bar_y + 3, LIST_W, ROW_H - 6, 20, 34, color, 90);
 	out.panel(LIST_X, bar_y + 3, LIST_W, ROW_H - 6, 20, color, 256);
 
 	int const first = std::max(int(m_scroll) - 1, 0);
@@ -1244,14 +1290,14 @@ void front_ui::draw_list(canvas &out) const
 		// rows about to leave fade out
 		float const inside = std::min(middle - LIST_Y, LIST_Y + LIST_H - middle) / (ROW_H * 0.5f);
 		unsigned const alpha = unsigned(256 * std::clamp(inside, 0.0f, 1.0f));
-		if (!alpha)
-			continue;
+		if (!alpha || !out.in_sight(out.px(middle - ROW_H * 0.5f), out.px(middle + ROW_H * 0.5f) + 1))
+			continue;                   // another thread's
 
 		bool const lit = std::abs(index - m_bar) < 0.5f;
 		face const weight = lit ? face::BOLD : face::REGULAR;
-		std::string const &tag = game.tag.empty() ? game.rom : game.tag;
-		float const rom_x = LIST_X + LIST_W - 24 - out.dots_width(3, tag);
-		float const left = 96, right = rom_x - (game.favourite ? 60 : 26);
+		std::string const &tag = (staged() && !game.year.empty()) ? game.year : game.tag.empty() ? game.rom : game.tag;
+		float const rom_x = LIST_X + LIST_W - 24 - (staged() ? out.text_width(face::REGULAR, 25, tag) : out.dots_width(3, tag));
+		float const left = LIST_X + 24, right = rom_x - (game.favourite ? 60 : 26);
 		// games that cannot be played are there, but in the shade
 		bool const missing = game.roms == front_roms::MISSING;
 		std::uint32_t const ink = lit ? skin.ink : (game.working && !missing) ? skin.text : skin.soft;
@@ -1269,7 +1315,10 @@ void front_ui::draw_list(canvas &out) const
 		}
 		else
 			out.text(weight, 34, left, middle, out.fit(weight, 34, game.title, int(right - left)), ink, shade);
-		out.dots(rom_x, middle, 3, tag, lit ? skin.ink : skin.text, (lit ? 190 : 105) * shade / 256);
+		if (staged())
+			out.text(face::REGULAR, 25, rom_x, middle, tag, lit ? skin.ink : skin.text, (lit ? 215 : 150) * shade / 256);
+		else
+			out.dots(rom_x, middle, 3, tag, lit ? skin.ink : skin.text, (lit ? 190 : 105) * shade / 256);
 		if (game.favourite)
 			draw_star(out, rom_x - 40, middle, lit ? skin.ink : skin.star, alpha);
 	}
@@ -1279,8 +1328,9 @@ void front_ui::draw_list(canvas &out) const
 	{
 		float const thumb = std::max(LIST_H * float(ROWS) / m_visible.size(), 60.0f);
 		float const place = m_scroll / (m_visible.size() - ROWS);
-		out.panel(LIST_X + LIST_W + 14, LIST_Y, 6, LIST_H, 3, skin.text, 26);
-		out.panel(LIST_X + LIST_W + 14, LIST_Y + (LIST_H - thumb) * std::clamp(place, 0.0f, 1.0f), 6, thumb, 3, skin.text, 150);
+		float const bar_x = LIST_X + LIST_W + (staged() ? 7 : 14);
+		out.panel(bar_x, LIST_Y, 6, LIST_H, 3, skin.text, 26);
+		out.panel(bar_x, LIST_Y + (LIST_H - thumb) * std::clamp(place, 0.0f, 1.0f), 6, thumb, 3, skin.text, 150);
 	}
 }
 
@@ -1377,22 +1427,55 @@ void front_ui::draw_card(canvas &out, front_card const &card) const
 }
 
 
+// under the game on the stage: what it is, and what stands in its way
+void front_ui::draw_caption(canvas &out, front_card const &card) const
+{
+	front_game const *const game = selected();
+	if (!game || !out.in_sight(out.px(700), out.px(1010)))
+		return;
+	std::string line;
+	for (std::string const &part : { game->maker, game->year, card.genre, (has_filter(front_filter::SYSTEM) && !game->system.ends_with(" (altri)") && !game->system.ends_with(" (others)")) ? game->system : std::string(), game->region, game->edition })
+		if (!part.empty())
+			line.append(line.empty() ? "" : ", ").append(part);
+	out.centered(face::BOLD, 52, CAPTION_X + 2, 929, out.fit(face::BOLD, 52, game->title, CAPTION_W), skin.shade, 130);
+	out.centered(face::BOLD, 52, CAPTION_X, 926, out.fit(face::BOLD, 52, game->title, CAPTION_W), skin.text);
+	out.centered(face::REGULAR, 28, CAPTION_X, 975, out.fit(face::REGULAR, 28, line, CAPTION_W), skin.text, 215);
+
+	std::vector<std::pair<char const *, std::uint32_t> > warnings;
+	if (game->roms == front_roms::MISSING)
+		warnings.emplace_back(m_words_now->no_rom, skin.star);
+	if (!game->working)
+		warnings.emplace_back(m_words_now->not_working, skin.alarm);
+	float y = 868;
+	for (auto const &[words, color] : warnings)
+	{
+		float const w = out.text_width(face::BOLD, 26, words) + 36;
+		out.panel(CAPTION_X - w / 2, y - 23, w, 46, 23, color, 256);
+		out.centered(face::BOLD, 26, CAPTION_X, y, words, skin.ink);
+		y -= 54;
+	}
+}
+
+
 void front_ui::draw_footer(canvas &out) const
 {
+	int const FOOTER_Y = footer_y();
+	if (!out.in_sight(out.px(FOOTER_Y - 45), out.px(FOOTER_Y + 45)))
+		return;
 	float x = 96;
 	auto const words =
-			[&out, &x] (char const *text)
+			[&out, &x, FOOTER_Y] (char const *text)
 			{
 				x = out.text(face::REGULAR, 27, x, FOOTER_Y, text, skin.text, 225) + 34;
 			};
 	auto const hint =
-			[&out, &x, &words] (key which, char const *text)
+			[&out, &x, &words, FOOTER_Y] (key which, char const *text)
 			{
 				x = draw_button(out, x, FOOTER_Y, which);
 				words(text);
 			};
 	auto const key =
-			[&out, &x, &words] (char const *name, char const *text)
+			[&out, &x, &words, FOOTER_Y] (char const *name, char const *text)
 			{
 				x = draw_key_name(out, x, FOOTER_Y, name);
 				words(text);
@@ -1437,15 +1520,15 @@ void front_ui::draw_footer(canvas &out) const
 		x = draw_arrows(out, x, FOOTER_Y, false, true);
 		words(m_words_now->settings);
 	}
-	if (selected())
-		hint(SQUARE, m_words_now->picture);
+	if (selected() && (!staged() || can_turn()))
+		hint(SQUARE, staged() ? m_words_now->turn : m_words_now->picture);
 	hint(CIRCLE, !m_query.empty() ? m_words_now->clear : m_style.inside ? m_words_now->systems : m_words_now->quit);
 	if (m_visible.size() > std::size_t(ROWS))
 		key("L1 R1", m_words_now->page);
 	if (!m_style.inside || selected())
 		key("OPTIONS", m_style.inside ? m_words_now->favourite : m_words_now->menu);
 
-	if (selected() && ((m_now / 600) % 2))
+	if (selected() && !staged() && ((m_now / 600) % 2))
 		out.dots(CARD_X + CARD_W - out.dots_width(3, m_words_now->press_start), FOOTER_Y, 3, m_words_now->press_start, skin.star);
 }
 
@@ -1582,8 +1665,8 @@ void front_ui::draw_settings(canvas &out) const
 	if (!m_settings_owner.empty())
 		out.text(face::REGULAR, 28, x + SETTINGS_W - 40 - out.text_width(face::REGULAR, 28, m_settings_owner), PANEL_Y + 54, m_settings_owner, skin.soft);
 
-	// what each value does is written under it
-	constexpr int SPACING = 228;
+	// what the value does is written at the bottom, for the row one is on
+	constexpr int SPACING = 100, NOTES_H = 190;
 	float const inner = x + 24, inner_w = SETTINGS_W - 48;
 	for (unsigned i = 0; i < m_settings.size(); i++)
 	{
@@ -1598,10 +1681,13 @@ void front_ui::draw_settings(canvas &out) const
 		out.text(lit ? face::BOLD : face::REGULAR, 32, inner + 20, middle, setting.name, lit ? skin.ink : skin.soft);
 		if (lit)
 			draw_choosers(out, start - 28, inner + inner_w - 18, middle);
-		float y = top + PANEL_ROW_H + 26;
-		for (std::string const &line : out.wrap(face::REGULAR, 28, setting.notes[setting.value], int(inner_w - 40), 3))
+		if (!lit)
+			continue;
+		float y = PANEL_Y + PANEL_H - NOTES_H;
+		out.panel(inner + 20, y - 40, inner_w - 40, 2, 0, skin.text, 40);
+		for (std::string const &line : out.wrap(face::REGULAR, 28, setting.notes[setting.value], int(inner_w - 40), 4))
 		{
-			out.text(face::REGULAR, 28, inner + 20, y, line, skin.soft, lit ? 256 : 170);
+			out.text(face::REGULAR, 28, inner + 20, y, line, skin.soft);
 			y += 40;
 		}
 	}
@@ -1614,12 +1700,43 @@ void front_ui::draw_box(canvas &out, std::string const &title, std::string const
 }
 
 
+// the colour alone, when what is behind is somebody else's to draw
+void front_ui::light_up(front_card const &card)
+{
+	front_game const *const game = selected();
+	std::string const rom = game ? game->key() : std::string();
+	bool const ready = card.image && (card.state == front_card::picture::READY);
+	if ((game && (card.state == front_card::picture::LOADING)) || ((m_backdrop_image == card.image) && (m_backdrop_rom == rom)))
+		return;
+	std::uint32_t const plain = m_style.color ? m_style.color : rgb(0x8fb6ff);
+	m_accent_from = m_backdrop_at ? accent() : plain;
+	m_accent = skin.accent ? skin.accent : ready ? pick_accent(*card.image, plain) : plain;
+	m_backdrop_image = card.image;
+	m_backdrop_rom = rom;
+	m_backdrop_at = m_now;
+}
+
+
 void front_ui::draw(std::uint32_t *frame, int width, int height, bool launching)
 {
 	canvas const out(frame, width, height);
 	front_card card;
 	if (selected())
 		card = m_cards.get(*selected(), shot(), out.px(CARD_W), out.px(SHOT_H));
+
+	if (staged())
+	{
+		light_up(card);
+		m_style.stage(frame, width, height);
+		if (!launching)
+			share(height, [&] (int top, int bottom)
+					{
+						canvas out(frame, width, height);
+						out.band(top, bottom);
+						paint(out, card, false);
+					});
+		return;
+	}
 
 	update_backdrop(width, height, card);
 	if (card.image && (m_tube_source != card.image))
@@ -1655,7 +1772,13 @@ void front_ui::paint(canvas &out, front_card const &card, bool launching) const
 {
 	draw_header(out);
 	draw_list(out);
-	draw_card(out, card);
+	if (staged())
+	{
+		if (m_mode != mode::SEARCH)     // the keyboard is over it
+			draw_caption(out, card);
+	}
+	else
+		draw_card(out, card);
 	draw_footer(out);
 
 	if (launching && selected())

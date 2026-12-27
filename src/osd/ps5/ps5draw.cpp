@@ -24,6 +24,9 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <array>
+#include <atomic>
+#include <deque>
 #include <mutex>
 #include <utility>
 
@@ -69,12 +72,47 @@ public:
 		return up * stbtt_ScaleForPixelHeight(&m_info, float(size));
 	}
 
+	// asked for every letter of every frame by all the threads that draw it:
+	// one that was seen before is found without a lock
 	glyph const &get(char32_t ch, int size)
 	{
-		if (m_other && !stbtt_FindGlyphIndex(&m_info, int(ch)))
-			return m_other->get(ch, size);
-		std::lock_guard<std::mutex> const lock(m_mutex); // what is in the map stays where it is
-		auto const [found, added] = m_glyphs.try_emplace((std::uint64_t(size) << 32) | ch);
+		std::uint64_t const key = (std::uint64_t(size) << 32) | ch;
+		std::size_t const place = std::size_t((key * 0x9e3779b97f4a7c15U) >> 53);
+		for (std::size_t i = 0; i < NEAR; i++)
+		{
+			known const *const one = m_known[(place + i) % m_known.size()].load(std::memory_order_acquire);
+			if (!one)
+				break;
+			if (one->key == key)
+				return *one->is;
+		}
+
+		bool const lacking = m_other && !stbtt_FindGlyphIndex(&m_info, int(ch));
+		glyph const *const other = lacking ? &m_other->get(ch, size) : nullptr;
+		std::lock_guard<std::mutex> const lock(m_mutex); // what is in the lists stays where it is
+		glyph const &result = other ? *other : make(ch, size, key);
+		for (std::size_t i = 0; i < NEAR; i++)
+		{
+			std::atomic<known const *> &free = m_known[(place + i) % m_known.size()];
+			known const *const one = free.load(std::memory_order_relaxed);
+			if (one && (one->key == key))
+				break;
+			if (!one)
+			{
+				free.store(&m_list.emplace_back(known{ key, &result }), std::memory_order_release);
+				break;
+			}
+		}
+		return result;
+	}
+
+private:
+	static constexpr std::size_t NEAR = 16;
+	struct known { std::uint64_t key; glyph const *is; };
+
+	glyph const &make(char32_t ch, int size, std::uint64_t key)
+	{
+		auto const [found, added] = m_glyphs.try_emplace(key);
 		glyph &g = found->second;
 		if (added)
 		{
@@ -95,12 +133,13 @@ public:
 		return g;
 	}
 
-private:
 	stbtt_fontinfo m_info;
 	type_face *const m_other;
 	bool m_good = false;
 	std::mutex m_mutex;
 	std::map<std::uint64_t, glyph> m_glyphs;
+	std::deque<known> m_list;
+	std::array<std::atomic<known const *>, 2048> m_known{ };
 };
 
 type_face &built_in(face which)

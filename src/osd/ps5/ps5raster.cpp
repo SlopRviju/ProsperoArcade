@@ -15,6 +15,7 @@
 //============================================================
 
 #include "ps5raster.h"
+#include "ps5tube.h"
 
 #include "emu.h"
 #include "render.h"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 
 
 namespace {
@@ -228,7 +230,7 @@ std::vector<ps5_raster::tap> &ps5_raster::make_taps(std::vector<tap> &taps, int 
 }
 
 
-bool ps5_raster::prepare_picture(render_primitive const &prim, picture &out, ps5_filter filter)
+bool ps5_raster::prepare_picture(render_primitive const &prim, picture &out, ps5_filter filter, ps5_tube tube)
 {
 	// only what covers all that is behind it
 	unsigned const format = PRIMFLAG_GET_TEXFORMAT(prim.flags), blend = PRIMFLAG_GET_BLENDMODE(prim.flags);
@@ -285,10 +287,13 @@ bool ps5_raster::prepare_picture(render_primitive const &prim, picture &out, ps5
 	double across_step = (turned ? ((corner.tr.v - corner.tl.v) * height) : ((corner.tr.u - corner.tl.u) * width)) / wide;
 	double down = turned ? (corner.tl.u * width) : (corner.tl.v * height);
 	double down_step = (turned ? ((corner.bl.u - corner.tl.u) * width) : ((corner.bl.v - corner.tl.v) * height)) / high;
+	double doubled = 1;
 	if (filter == ps5_filter::ROUNDED)
 	{
 		for (int i = 0; (i < 2) && (out.width * out.height <= 480 * 400 * (i ? 2 : 1)) && (std::fabs(across_step) < 0.75); i++)
 		{
+			if ((tube != ps5_tube::OFF) && (std::max(std::fabs(across_step), std::fabs(down_step)) > 0.5))
+				break;                  // a monitor only makes pictures bigger
 			double_picture(out, m_spare);
 			std::swap(out.pixels, m_spare.pixels);
 			std::swap(out.width, m_spare.width);
@@ -297,12 +302,48 @@ bool ps5_raster::prepare_picture(render_primitive const &prim, picture &out, ps5
 			across_step *= 2;
 			down *= 2;
 			down_step *= 2;
+			doubled *= 2;
 		}
 	}
 
 	across += (out.left - first_x) * across_step;
 	down += (out.top - first_y) * down_step;
 	bool const smooth = filter != ps5_filter::SHARP;
+
+	// a monitor needs all of the picture, bigger than it was
+	out.tube = ps5_tube::OFF;
+	int const count = out.right - out.left, rows = out.bottom - out.top;
+	if ((tube != ps5_tube::OFF) && (first_x == out.left) && (first_y == out.top) && (nearest(prim.bounds.x1) == out.right) && (nearest(prim.bounds.y1) == out.bottom)
+			&& (count >= 160) && (rows >= 120) && (out.height >= 2) && (std::fabs(across_step) <= 1.0) && (std::fabs(down_step) <= 1.0))
+	{
+		out.tube = tube;
+		out.container = prim.container;
+		out.turned = turned;
+		out.wide_width = (count < 2000) ? (count * 2) : count;
+		out.doubled = float(doubled);
+		out.middle_u = float(across + across_step * count / 2);
+		out.half_u = float(across_step * count / 2);
+		out.middle_v = float(down + down_step * rows / 2);
+		out.half_v = float(down_step * rows / 2);
+
+		// lines too close to tell apart would only make patterns
+		double const line = doubled / std::fabs(turned ? across_step : down_step);
+		out.gaps = float(0.50 * std::clamp((line - 1.8) / 1.6, 0.0, 1.0));
+
+		for (tap &entry : make_taps(out.across, out.wide_width, across, across_step * count / out.wide_width, smooth))
+			entry.first = std::clamp(entry.first, -picture::MARGIN, out.width);
+		out.wide.resize(std::size_t(out.wide_width) * out.height);
+		constexpr int ROWS = 16;
+		m_pool.run(unsigned(out.height + ROWS - 1) / ROWS, [&out] (unsigned part, unsigned)
+				{
+					for (int y = int(part) * ROWS; y < std::min(int(part + 1) * ROWS, out.height); y++)
+						scale_row(out.row(y), out.across.data(), out.wide_width, &out.wide[std::size_t(y) * out.wide_width]);
+				});
+		if (!out.front || (out.front->width != count) || (out.front->height != rows) || (out.front->tube != tube))
+			out.front = make_glass(count, rows, tube);
+		prepare_phosphors(turned);
+		return true;
+	}
 	for (tap &entry : make_taps(out.across, out.right - out.left, across, across_step, smooth))
 		entry.first = std::clamp(entry.first, -picture::MARGIN, out.width);
 	make_taps(out.down, out.bottom - out.top, down, down_step, smooth);
@@ -371,6 +412,218 @@ void ps5_raster::draw_picture(picture const &from, int top, int bottom, std::uin
 			std::copy(source[only], source[only] + count, to);
 		else
 			mix_rows(source, mix.weight, count, to);
+	}
+}
+
+
+//============================================================
+//  an arcade monitor
+//============================================================
+
+std::shared_ptr<ps5_raster::glass const> ps5_raster::make_glass(int width, int height, ps5_tube tube) const
+{
+	auto const result = std::make_shared<glass>();
+	glass &made = *result;
+	made.width = width;
+	made.height = height;
+	made.tube = tube;
+	made.light.resize(std::size_t(width) * height);
+	ps5_tube_shape const shape = ps5_tube_shape::of(tube);
+	m_pool.run(unsigned(height), [&made, &shape, width, height] (unsigned row, unsigned)
+			{
+				float const y = row + 0.5f - height / 2.0f, ny = 2 * y / height;
+				for (int column = 0; column < width; column++)
+				{
+					float const x = column + 0.5f - width / 2.0f, nx = 2 * x / width;
+					float const cover = std::clamp(0.5f - shape.distance(x, y, float(width), float(height)), 0.0f, 1.0f);
+					float const far = (nx * nx + ny * ny) / 2;
+					made.light[std::size_t(row) * width + column] = std::uint8_t(std::lround(255.0f * cover * (1 - shape.shade * far * far)));
+				}
+			});
+	return result;
+}
+
+
+// stripes of the three colours, along the monitor's lines.  They are for eight
+// pixels at a time, in the order these are unpacked in
+void ps5_raster::prepare_phosphors(bool turned)
+{
+	int const width = m_width, dot = (m_height > 1080) ? 2 : 1, stripes = dot * 3;
+	if ((m_phosphors_width[turned] == width) && (m_phosphors_dot[turned] == dot))
+		return;
+	m_phosphors_width[turned] = width;
+	m_phosphors_dot[turned] = dot;
+
+	// the light the gaps and the stripes take away is given back, or nearly
+	constexpr float LIT = 1.52f, UNLIT = 0.98f;
+	int const eights = (width + 7) / 8, rows = turned ? stripes : 1;
+	std::vector<std::int16_t> &to = m_phosphors[turned];
+	to.assign(std::size_t(eights) * 32 * rows, 0);
+	static constexpr int ORDER[] = { 0, 1, 4, 5, 2, 3, 6, 7 };
+	for (int row = 0; row < rows; row++)
+		for (int x = 0; x < eights * 8; x++)
+			for (int channel = 0; channel < 4; channel++)
+			{
+				int const stripe = ((turned ? row : (x / 8 * 8 + ORDER[x % 8])) % stripes) / dot;
+				to[(std::size_t(row) * eights * 8 + x) * 4 + channel] = std::int16_t(16384 * ((stripe == channel) ? LIT : UNLIT));
+			}
+}
+
+
+// what a game shows over its picture (a crosshair) goes where the bent glass
+// has that point; false when there is nothing to move
+bool ps5_raster::on_the_glass(render_primitive const &prim, float &x, float &y) const
+{
+	for (item const &before : m_items)
+	{
+		if ((before.picture < 0) || !prim.container)
+			continue;
+		picture const &under = m_pictures[before.picture];
+		float const w = float(under.right - under.left), h = float(under.bottom - under.top);
+		if ((under.tube != ps5_tube::CURVED) || (under.container != prim.container)
+				|| (prim.bounds.x1 - prim.bounds.x0 > w / 4) || (prim.bounds.y1 - prim.bounds.y0 > h / 4))
+			continue;
+		ps5_tube_shape const shape = ps5_tube_shape::of(under.tube);
+		float const u = ((prim.bounds.x0 + prim.bounds.x1) / 2 - under.left) * 2 / w - 1, v = ((prim.bounds.y0 + prim.bounds.y1) / 2 - under.top) * 2 / h - 1;
+		float at_x = u, at_y = v;
+		for (int i = 0; i < 4; i++)
+		{
+			float const next = u / (1 + shape.bend_x * at_y * at_y);
+			at_y = v / (1 + shape.bend_y * at_x * at_x);
+			at_x = next;
+		}
+		x = (at_x - u) * w / 2;
+		y = (at_y - v) * h / 2;
+		return true;
+	}
+	return false;
+}
+
+
+// for every pixel, where on the bent glass it is; there, the two nearest rows
+// of the picture, darker the further from both
+void ps5_raster::draw_tube(picture const &from, int top, int bottom, std::uint32_t *rows, scratch &space) const
+{
+	int const count = from.right - from.left, height = from.bottom - from.top, eights = (count + 7) / 8;
+	std::vector<std::uint8_t> const &light = from.front->light;
+	std::vector<std::int16_t> const &phosphors = m_phosphors[from.turned];
+	int const stripes = m_phosphors_dot[from.turned] * 3;
+	ps5_tube_shape const shape = ps5_tube_shape::of(from.tube);
+	space.rows.resize(std::size_t(eights) * 8);
+
+	__m256 const one = _mm256_set1_ps(1.0f), half = _mm256_set1_ps(0.5f), full = _mm256_set1_ps(32767.0f);
+	__m256i const zero = _mm256_setzero_si256(), both = _mm256_set1_epi32(0x00010001), whole = _mm256_set1_epi16(32767);
+	__m256i const width = _mm256_set1_epi32(from.wide_width), last_column = _mm256_set1_epi32(from.wide_width - 1);
+	__m256 const last_row = _mm256_set1_ps(float(from.height) - 1.001f);
+	__m256 const step = _mm256_set1_ps(2.0f / count), eight = _mm256_set1_ps(16.0f / count);
+	__m256i const bloom = _mm256_set1_epi16(std::int16_t(32767 * 0.62f)), round = _mm256_set1_epi16(64);
+	float const line_u = from.half_u / from.doubled, first_line_u = from.middle_u / from.doubled - 0.5f;
+	for (int y = std::max(top, from.top); y < std::min(bottom, from.bottom); y++)
+	{
+		int const row = y - from.top;
+		float const ny = (row + 0.5f) * 2 / height - 1, stretch = 1 + shape.bend_x * ny * ny;
+		__m256 const v_middle = _mm256_set1_ps(from.middle_v + from.half_v * ny - 0.5f), v_bend = _mm256_set1_ps(from.half_v * ny * shape.bend_y);
+		__m256 const wider = _mm256_set1_ps(stretch), column = _mm256_set1_ps(from.wide_width / 2.0f);
+		std::uint8_t const *const shade = &light[std::size_t(row) * count];
+		std::int16_t const *const mask = &phosphors[from.turned ? (std::size_t(row % stripes) * ((m_width + 7) / 8) * 32) : 0];
+		__m256 x = _mm256_add_ps(_mm256_mul_ps(_mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f), step), _mm256_set1_ps(-1.0f));
+		for (int part = 0; part < eights; part++, x = _mm256_add_ps(x, eight))
+		{
+			alignas(8) std::uint8_t shades[8] = { };
+			std::copy_n(shade + part * 8, std::min(8, count - part * 8), shades);
+			__m256i const level = _mm256_slli_epi32(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<__m128i const *>(shades))), 7);
+
+			// where
+			__m256 const u = _mm256_mul_ps(x, wider);
+			__m256 const v = _mm256_add_ps(v_middle, _mm256_mul_ps(v_bend, _mm256_mul_ps(x, x)));
+			__m256 const inside = _mm256_min_ps(_mm256_max_ps(v, _mm256_setzero_ps()), last_row);
+			__m256i const line = _mm256_cvttps_epi32(inside);
+			__m256 const between = _mm256_sub_ps(inside, _mm256_cvtepi32_ps(line));
+			__m256i const at = _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(_mm256_mul_ps(_mm256_add_ps(u, one), column)), zero), last_column);
+			__m256i const place = _mm256_add_epi32(_mm256_mullo_epi32(line, width), at);
+			int const *const base = reinterpret_cast<int const *>(from.wide.data());
+			__m256i const above = _mm256_i32gather_epi32(base, place, 4), below = _mm256_i32gather_epi32(base + from.wide_width, place, 4);
+
+			// how much of each, and how far from a line's middle
+			__m256 const ease = _mm256_mul_ps(_mm256_mul_ps(between, between), _mm256_sub_ps(_mm256_set1_ps(3.0f), _mm256_add_ps(between, between)));
+			__m256i const share = _mm256_mullo_epi32(_mm256_cvttps_epi32(_mm256_mul_ps(ease, full)), both);
+			__m256 lines = from.turned
+					? _mm256_add_ps(_mm256_mul_ps(u, _mm256_set1_ps(line_u)), _mm256_set1_ps(first_line_u))
+					: _mm256_sub_ps(_mm256_mul_ps(_mm256_add_ps(v, half), _mm256_set1_ps(1 / from.doubled)), half);
+			lines = _mm256_sub_ps(lines, _mm256_floor_ps(lines));
+			__m256 const middle = _mm256_mul_ps(_mm256_mul_ps(_mm256_set1_ps(4.0f), lines), _mm256_sub_ps(one, lines));
+			__m256 const gap = _mm256_mul_ps(_mm256_mul_ps(middle, middle), _mm256_set1_ps(from.gaps));
+			__m256i const dark = _mm256_mullo_epi32(_mm256_cvttps_epi32(_mm256_mul_ps(gap, full)), both);
+			__m256i const shaded = _mm256_mullo_epi32(level, both);
+
+			// bright lines are wider: less of the gap is left between them
+			auto const mix =
+					[&] (__m256i a, __m256i b, __m256i amount, __m256i darkness, __m256i glass, __m256i stripe)
+					{
+						a = _mm256_slli_epi16(a, 7);
+						b = _mm256_slli_epi16(b, 7);
+						__m256i const color = _mm256_add_epi16(a, _mm256_mulhrs_epi16(_mm256_sub_epi16(b, a), amount));
+						__m256i const lost = _mm256_sub_epi16(darkness, _mm256_mulhrs_epi16(_mm256_mulhrs_epi16(darkness, bloom), color));
+						__m256i const lined = _mm256_mulhrs_epi16(color, _mm256_sub_epi16(whole, lost));
+						__m256i const lit = _mm256_mulhrs_epi16(lined, _mm256_mulhrs_epi16(stripe, glass));
+						return _mm256_srai_epi16(_mm256_adds_epi16(_mm256_adds_epi16(lit, lit), round), 7);
+					};
+			__m256i const low = mix(_mm256_unpacklo_epi8(above, zero), _mm256_unpacklo_epi8(below, zero), _mm256_unpacklo_epi32(share, share),
+					_mm256_unpacklo_epi32(dark, dark), _mm256_unpacklo_epi32(shaded, shaded), _mm256_loadu_si256(reinterpret_cast<__m256i const *>(mask + part * 32)));
+			__m256i const high = mix(_mm256_unpackhi_epi8(above, zero), _mm256_unpackhi_epi8(below, zero), _mm256_unpackhi_epi32(share, share),
+					_mm256_unpackhi_epi32(dark, dark), _mm256_unpackhi_epi32(shaded, shaded), _mm256_loadu_si256(reinterpret_cast<__m256i const *>(mask + part * 32 + 16)));
+			_mm256_storeu_si256(reinterpret_cast<__m256i *>(&space.rows[std::size_t(part) * 8]), _mm256_packus_epi16(low, high));
+		}
+		std::copy_n(space.rows.data(), count, rows + std::size_t(y - top) * m_width + from.left);
+	}
+}
+
+
+//============================================================
+//  a bezel
+//============================================================
+
+void ps5_overlay::find_runs()
+{
+	runs.clear();
+	rows.clear();
+	for (int y = 0; y < height; y++)
+	{
+		rows.push_back(unsigned(runs.size()));
+		std::uint32_t const *const row = &pixels[std::size_t(y) * width];
+		for (int x = 0; x < width; )
+		{
+			unsigned const cover = row[x] >> 24;
+			int const from = x;
+			while ((x < width) && (((row[x] >> 24) == 255) == (cover == 255)) && (((row[x] >> 24) == 0) == (cover == 0)))
+				x++;
+			if (cover)
+				runs.push_back(run{ from, x, cover == 255 });
+		}
+	}
+	rows.push_back(unsigned(runs.size()));
+}
+
+
+void ps5_raster::draw_overlay(ps5_overlay const &from, int top, int bottom, std::uint32_t *rows) const
+{
+	for (int y = top; y < std::min(bottom, from.height); y++)
+	{
+		std::uint32_t const *const row = &from.pixels[std::size_t(y) * from.width];
+		std::uint32_t *const to = rows + std::size_t(y - top) * m_width;
+		for (unsigned i = from.rows[y]; i < from.rows[y + 1]; i++)
+		{
+			ps5_overlay::run const &run = from.runs[i];
+			if (run.solid)
+				std::copy(row + run.from, row + run.to, to + run.from);
+			else
+				for (int x = run.from; x < run.to; x++)
+				{
+					std::uint32_t const keep = 256 - ((row[x] >> 24) + (row[x] >> 31)), under = to[x];
+					std::uint32_t const red_blue = ((((under & 0xff00ffU) * keep) >> 8) & 0xff00ffU), green = ((((under & 0x00ff00U) * keep) >> 8) & 0x00ff00U);
+					to[x] = (row[x] & 0xffffffU) + (red_blue | green);
+				}
+		}
 	}
 }
 
@@ -603,15 +856,53 @@ ps5_raster::ps5_raster(ps5_pool &pool)
 }
 
 
-void ps5_raster::begin(render_primitive_list const &list, unsigned width, unsigned height, ps5_filter filter)
+bool ps5_raster::find_screens(render_primitive_list &list, render_container const *menus, std::vector<ps5_box> &screens)
+{
+	screens.clear();
+	std::vector<render_container const *> known;
+	bool good = true;
+	for (render_primitive &prim : list)
+	{
+		if (prim.type != render_primitive::QUAD)
+			continue;
+		if ((prim.flags & PRIMFLAG_TYPE_MASK) != PRIMFLAG_TYPE_QUAD)
+		{
+			// not from a container, whatever it says: artwork, or the black
+			// that MAME puts where there is nothing
+			prim.container = nullptr;
+			good = good && !prim.texture.base;
+			continue;
+		}
+
+		// MAME's own renderers tell a monitor's picture by these flags too
+		if ((prim.container == menus) || !(PRIMFLAG_GET_SCREENTEX(prim.flags) || PRIMFLAG_GET_VECTORBUF(prim.flags))
+				|| (std::find(known.begin(), known.end(), prim.container) != known.end()))
+			continue;
+		known.push_back(prim.container);
+		screens.push_back(ps5_box{ prim.bounds.x0, prim.bounds.y0, prim.bounds.x1, prim.bounds.y1 });
+		good = good && (screens.back().width() >= 160) && (screens.back().height() >= 120);
+	}
+	return good && !screens.empty();
+}
+
+
+void ps5_raster::begin(render_primitive_list const &list, unsigned width, unsigned height, ps5_filter filter,
+		ps5_tube tube, ps5_overlay const *bezel, render_container const *menus, ps5_overlay const *top)
 {
 	m_width = int(width);
 	m_height = int(height);
 	m_items.clear();
 	unsigned pictures = 0;
-	for (render_primitive const &prim : list)
+	item const around{ nullptr, -1, bezel, 0, m_height };
+	bool waiting = bezel && (bezel->width == m_width) && (bezel->height == m_height);
+	for (render_primitive &prim : list)
 	{
-		item next{ &prim, -1, 0, 0 };
+		if (waiting && menus && (prim.container == menus))
+		{
+			m_items.push_back(around);
+			waiting = false;
+		}
+		item next{ &prim, -1, nullptr, 0, 0 };
 		if (prim.type == render_primitive::LINE)
 		{
 			int const reach = int(prim.width * 1.5f) + 2;
@@ -622,18 +913,32 @@ void ps5_raster::begin(render_primitive_list const &list, unsigned width, unsign
 		{
 			next.top = nearest(prim.bounds.y0);
 			next.bottom = nearest(prim.bounds.y1);
+			float x = 0, y = 0;
 			if (prim.texture.base)
 			{
 				if (m_pictures.size() <= pictures)
 					m_pictures.resize(pictures + 1);
-				if (prepare_picture(prim, m_pictures[pictures], filter))
+				if (prepare_picture(prim, m_pictures[pictures], filter, tube))
 					next.picture = int(pictures++);
+			}
+			if ((next.picture < 0) && on_the_glass(prim, x, y))
+			{
+				prim.bounds.x0 += x;
+				prim.bounds.x1 += x;
+				prim.bounds.y0 += y;
+				prim.bounds.y1 += y;
+				next.top = nearest(prim.bounds.y0);
+				next.bottom = nearest(prim.bounds.y1);
 			}
 		}
 		else
 			continue;
 		m_items.push_back(next);
 	}
+	if (waiting)
+		m_items.push_back(around);
+	if (top && (top->width == m_width) && (top->height == m_height))
+		m_items.push_back(item{ nullptr, -1, top, 0, m_height });
 }
 
 
@@ -645,7 +950,11 @@ void ps5_raster::draw(unsigned top, unsigned bottom, std::uint32_t *rows, unsign
 	{
 		if ((next.top >= int(bottom)) || (next.bottom <= int(top)))
 			continue;
-		if (next.picture >= 0)
+		if (next.overlay)
+			draw_overlay(*next.overlay, int(top), int(bottom), rows);
+		else if ((next.picture >= 0) && (m_pictures[next.picture].tube != ps5_tube::OFF))
+			draw_tube(m_pictures[next.picture], int(top), int(bottom), rows, space);
+		else if (next.picture >= 0)
 			draw_picture(m_pictures[next.picture], int(top), int(bottom), rows, space);
 		else if (next.prim->type == render_primitive::LINE)
 			draw_line(*next.prim, int(top), int(bottom), rows);

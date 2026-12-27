@@ -275,19 +275,6 @@ void ps5_frontend::report_failure(std::string const &rom, std::string const &err
 }
 
 
-// the panel with the video settings; 4K cannot start on a display opened at 1080p
-void ps5_frontend::show_settings(ps5_video_settings const &video, bool uhd_display)
-{
-	std::vector<front_setting> panel = video.panel(m_italian);
-	if (!uhd_display)
-	{
-		ps5_video_words const &words = ps5_video_words::pick(m_italian);
-		panel[0].notes[1] = ps5_uhd_refused() ? words.refused : words.next_start;
-	}
-	m_ui.set_settings(std::move(panel));
-}
-
-
 front_ui::action ps5_frontend::run(std::vector<std::string> const &folders, ps5_video_settings video, std::string &rom)
 {
 	ps5_display *const display = ps5_open_display(video.uhd);
@@ -299,7 +286,9 @@ front_ui::action ps5_frontend::run(std::vector<std::string> const &folders, ps5_
 	find_roms(folders, m_systems, m_indices);
 	m_ui.set_games(m_systems, name_folders(folders));
 	m_ui.set_pool(&ps5_drawing_threads());
-	show_settings(video, display->height() > 1080);
+	m_ui.set_settings(ps5_video_panel(video, m_italian, display->height() > 1080));
+	if (!rom.empty())
+		m_ui.select_game(rom);
 	m_ui.resume();
 
 	front_pads const input;

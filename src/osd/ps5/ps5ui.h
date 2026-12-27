@@ -124,6 +124,10 @@ struct front_style
 	std::string where_to{};             // what to do when there are no games
 	std::shared_ptr<front_image const> scene{};  // shown behind everything
 	std::uint32_t color = 0;            // the scene's
+
+	// draws all that is behind the list, the game included, every frame: the
+	// list then takes the left side alone, and the card gives way to a caption
+	std::function<void (std::uint32_t *frame, int width, int height)> stage{};
 };
 
 
@@ -151,7 +155,25 @@ public:
 	void repaint();
 
 	// [folders] is shown when there is no game at all
+	// what searching and sorting look at, in capitals
+	struct key_text
+	{
+		std::string rom;
+		std::string title;
+	};
+	struct game_list
+	{
+		std::vector<front_game> games;
+		std::vector<key_text> keys;     // one for each game
+		bool any_present = false;
+	};
+
 	void set_games(std::vector<front_game> games, std::vector<std::string> folders);
+	// putting tens of thousands of games in order takes longer than a frame:
+	// it can be done on another thread, and what there was be thrown away there
+	static game_list arrange(std::vector<front_game> games, bool in_order);
+	void set_list(game_list list, std::vector<std::string> folders);
+	game_list take_games();
 
 	// the filters as text, to find them again the next time; lines that make
 	// no sense are ignored
@@ -183,7 +205,11 @@ public:
 	void draw(std::uint32_t *frame, int width, int height, bool launching = false);
 
 	front_game const *selected() const;
+	int place() const { return m_selected; }
+	front_game const &listed(int index) const { return m_games[m_visible[std::size_t(index)]]; }
+	std::uint32_t accent() const;       // the selected game's colour
 	front_shot shot() const { return shots()[shot_index()]; }
+	bool turned() const { return m_turned; }    // on the stage, the box shows its back
 	bool select_game(std::string const &key);
 	void set_favourite(std::string const &key, bool favourite);
 	void open_search();
@@ -191,6 +217,7 @@ public:
 
 	// whether the list is what the buttons act on, with nothing open over it
 	bool browsing() const { return m_mode == mode::LIST; }
+	bool searched() const { return !m_query.empty(); }
 
 private:
 	enum class mode { LIST, SEARCH, FILTERS, CHOICES, SETTINGS, CONFIRM_LAUNCH, CONFIRM_EXIT, MESSAGE };
@@ -201,13 +228,6 @@ private:
 		std::string value;
 		std::string label;
 		unsigned count = 0;             // games there would be with it
-	};
-
-	// what searching and sorting look at, in capitals
-	struct key_text
-	{
-		std::string rom;
-		std::string title;
 	};
 
 	front_filter filter_row() const { return m_style.filters[m_filter_row]; }
@@ -236,7 +256,13 @@ private:
 	void paint(front_draw::canvas &out, front_card const &card, bool launching) const;
 	void paint_scene(int width, int height);
 	void update_backdrop(int width, int height, front_card const &card);
-	std::uint32_t accent() const;
+	void light_up(front_card const &card);
+	bool staged() const { return bool(m_style.stage); }
+	bool can_turn() const { return selected() && selected()->rom.empty(); }     // arcade games have no box
+	int list_x() const;
+	int list_w() const;
+	int footer_y() const;
+	void draw_caption(front_draw::canvas &out, front_card const &card) const;
 	void draw_header(front_draw::canvas &out) const;
 	void draw_list(front_draw::canvas &out) const;
 	void draw_card(front_draw::canvas &out, front_card const &card) const;
@@ -263,6 +289,7 @@ private:
 	int m_selected = 0;
 	int m_top = 0;
 	unsigned m_shot = 0;                // index into shots()
+	bool m_turned = false;
 
 	mode m_mode = mode::LIST;
 	std::string m_message_title;

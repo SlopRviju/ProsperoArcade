@@ -177,9 +177,12 @@ void *__wrap_aligned_alloc(size_t alignment, size_t size)
 
 int __wrap_posix_memalign(void **ptr, size_t alignment, size_t size)
 {
-	if (!heap_ready())
+	/* not sceLibcMspacePosixMemalign: a title may not be given it */
+	void *const memory = heap_ready() ? sceLibcMspaceMemalign(s_heap, alignment, size) : 0;
+	if (!memory)
 		return ENOMEM;
-	return sceLibcMspacePosixMemalign(s_heap, ptr, alignment, size);
+	*ptr = memory;
+	return 0;
 }
 
 size_t __wrap_malloc_usable_size(void *ptr)

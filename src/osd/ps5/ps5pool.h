@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -54,38 +55,47 @@ public:
 	// thread that wakes up late finds nothing left and holds nobody up
 	void run(unsigned count, work const &what)
 	{
-		std::unique_lock<std::mutex> lock(m_mutex);
-		m_work = &what;
-		m_next = 0;
-		m_count = count;
-		m_left = count;
+		{
+			std::lock_guard<std::mutex> const lock(m_mutex);
+			m_work = &what;
+			m_count = count;
+			m_next.store(0, std::memory_order_relaxed);
+			m_turn++;
+			m_open = true;
+		}
 		m_wake.notify_all();
-		while (m_next < m_count)
-			do_one(lock, 0);
-		m_done.wait(lock, [this] () { return !m_left; });
+		do_some(what, count, 0);
+		std::unique_lock<std::mutex> lock(m_mutex);
+		m_open = false;                 // nobody else joins in
+		m_done.wait(lock, [this] () { return !m_busy; });
 	}
 
 private:
-	void do_one(std::unique_lock<std::mutex> &lock, unsigned worker)
+	// the lock is only for coming and going, not for every item: when many
+	// are short, waiting for it takes longer than they do
+	void do_some(work const &what, unsigned count, unsigned worker)
 	{
-		unsigned const item = m_next++;
-		work const &what = *m_work;
-		lock.unlock();
-		what(item, worker);
-		lock.lock();
-		if (!--m_left)
-			m_done.notify_all();
+		for (unsigned item; (item = m_next.fetch_add(1, std::memory_order_relaxed)) < count; )
+			what(item, worker);
 	}
 
 	void serve(unsigned worker)
 	{
 		std::unique_lock<std::mutex> lock(m_mutex);
-		for (;;)
+		for (unsigned turn = 0; ; )
 		{
-			m_wake.wait(lock, [this] () { return m_quit || (m_next < m_count); });
+			m_wake.wait(lock, [this, &turn] () { return m_quit || (m_open && (m_turn != turn)); });
 			if (m_quit)
 				return;
-			do_one(lock, worker);
+			turn = m_turn;
+			work const &what = *m_work;
+			unsigned const count = m_count;
+			m_busy++;
+			lock.unlock();
+			do_some(what, count, worker);
+			lock.lock();
+			if (!--m_busy)
+				m_done.notify_all();
 		}
 	}
 
@@ -93,9 +103,11 @@ private:
 	std::condition_variable m_wake;
 	std::condition_variable m_done;
 	work const *m_work = nullptr;
-	unsigned m_next = 0;
+	std::atomic<unsigned> m_next{ 0 };
 	unsigned m_count = 0;
-	unsigned m_left = 0;
+	unsigned m_turn = 0;                // which run this is
+	unsigned m_busy = 0;                // threads at work on it, without the one that asked
+	bool m_open = false;
 	bool m_quit = false;
 	std::vector<std::thread> m_threads; // last: they use all of the above
 };

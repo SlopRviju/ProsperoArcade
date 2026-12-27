@@ -15,10 +15,12 @@
 
 #include "osdps5.h"
 #include "ps5front.h"
+#include "ps5pads.h"
 #include "ps5sys.h"
 #include "ps5text.h"
 
 #include "emu.h"
+#include "drivenum.h"
 #include "emuopts.h"
 #include "main.h"
 #include "mameopts.h"
@@ -32,6 +34,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -63,6 +66,7 @@ std::string g_sandbox;
 std::FILE *g_logfile = nullptr;
 bool g_jit = false;
 std::mutex g_log_lock;
+bool s_pause_active = false;
 std::string g_errors;                   // what MAME complained about, for the frontend
 
 
@@ -411,6 +415,8 @@ const options_entry ps5_options::s_option_entries[] =
 	{ nullptr,                                 nullptr,  core_options::option_type::HEADER,  "PS5 VIDEO OPTIONS" },
 	{ PS5OPTION_RESOLUTION,                    "4k",     core_options::option_type::STRING,  "4k or 1080p" },
 	{ PS5OPTION_FILTER,                        "sharp",  core_options::option_type::STRING,  "how the game's picture is made bigger: sharp, smooth or rounded" },
+	{ PS5OPTION_TUBE,                          "off",    core_options::option_type::STRING,  "the arcade monitor it is shown on: off, flat or curved" },
+	{ PS5OPTION_BEZEL,                         "0",      core_options::option_type::BOOLEAN, "show the game's bezel around its picture" },
 
 	{ nullptr,                                 nullptr,  core_options::option_type::HEADER,  "PS5 FRONTEND OPTIONS" },
 	{ PS5OPTION_FRONTEND,                      "1",      core_options::option_type::BOOLEAN, "start with ProsperoArcade's own game list instead of MAME's" },
@@ -547,9 +553,10 @@ void osd_set_aggressive_input_focus(bool aggressive_focus)
 //  construction/destruction
 //============================================================
 
-ps5_osd_interface::ps5_osd_interface(ps5_options &options)
+ps5_osd_interface::ps5_osd_interface(ps5_options &options, ps5_session &session)
 	: osd_common_t(options)
 	, m_options(options)
+	, m_session(session)
 	, m_text(std::make_unique<ps5_text_input>())
 {
 }
@@ -598,7 +605,7 @@ void ps5_osd_interface::osd_exit()
 
 bool ps5_osd_interface::video_init()
 {
-	m_video = std::make_unique<ps5_video>(machine(), options().italian());
+	m_video = std::make_unique<ps5_video>(machine(), ps5_home_directory(), options().italian(), options().artwork());
 	return m_video->init(options().video());
 }
 
@@ -606,6 +613,8 @@ bool ps5_osd_interface::video_init()
 void ps5_osd_interface::video_exit()
 {
 	m_text->exit();
+	close_pause(false);
+	m_swallow = s_pause_active = false;
 	if (m_video)
 		save_video_settings();
 	m_video.reset();
@@ -627,6 +636,8 @@ void ps5_osd_interface::save_video_settings()
 		return;
 	options().set_value(PS5OPTION_RESOLUTION, settings.resolution_name(), OPTION_PRIORITY_MAXIMUM);
 	options().set_value(PS5OPTION_FILTER, settings.filter_name(), OPTION_PRIORITY_MAXIMUM);
+	options().set_value(PS5OPTION_TUBE, settings.tube_name(), OPTION_PRIORITY_MAXIMUM);
+	options().set_value(PS5OPTION_BEZEL, settings.bezel_name(), OPTION_PRIORITY_MAXIMUM);
 	ps5_save_video_settings(settings);
 }
 
@@ -642,12 +653,106 @@ void ps5_osd_interface::update(bool skip_redraw)
 	// L2 + R2 over a menu: on-screen keyboard, drawn into this frame's UI
 	m_text->update(machine(), m_video ? m_video->target() : nullptr);
 
+	update_pause();
+
 	if (m_video)
 	{
-		m_video->update(skip_redraw);
-		if (!ps5_menu_active())
+		// a paused game skips most of its frames, but the menu has to move
+		bool const paused = m_pause.is_open();
+		m_video->update(skip_redraw && !paused, paused ? &m_pause : nullptr);
+		if (!ps5_menu_active() && !paused)
 			save_video_settings();      // the console may close the app at any moment
 	}
+}
+
+
+//============================================================
+//  pause - OPTIONS + touch pad: the game waits behind a menu
+//============================================================
+
+bool ps5_pause_active()
+{
+	return s_pause_active;
+}
+
+
+void ps5_osd_interface::open_pause()
+{
+	m_was_paused = machine().paused();
+	if (!m_was_paused)
+		machine().pause();
+
+	// the picture must be seen as it is, to choose how it should be
+	m_brightness = machine().options().pause_brightness();
+	machine().options().set_value(OPTION_PAUSE_BRIGHTNESS, 1.0f, OPTION_PRIORITY_MAXIMUM);
+
+	ps5_pause_menu::exit const way_out = m_session.own_list ? ps5_pause_menu::exit::NONE
+			: m_session.outside ? ps5_pause_menu::exit::PROSPEROFRONT : ps5_pause_menu::exit::CONSOLE;
+	m_pause.open(options().italian(), machine().system().type.fullname(), way_out, m_video->panel());
+}
+
+
+void ps5_osd_interface::close_pause(bool resume)
+{
+	if (!m_pause.is_open())
+		return;
+	m_pause.close();
+	m_swallow = true;                   // what closed it is not for the game
+	machine().options().set_value(OPTION_PAUSE_BRIGHTNESS, m_brightness, OPTION_PRIORITY_MAXIMUM);
+	if (resume && !m_was_paused)
+		machine().resume();
+}
+
+
+void ps5_osd_interface::update_pause()
+{
+	ScePadData pad;
+	std::memset(&pad, 0, sizeof(pad));
+	int const handle = ps5_primary_pad_handle();
+	bool const there = (handle >= 0) && !scePadReadState(handle, &pad) && pad.connected;
+	if (!there)
+		pad.buttons = 0;
+	unsigned const held = there ? front_keys(pad) : 0;
+
+	constexpr std::uint32_t COMBO = SCE_PAD_BUTTON_OPTIONS | SCE_PAD_BUTTON_TOUCH_PAD;
+	bool const combo = (pad.buttons & COMBO) == COMBO, pressed = combo && !m_combo_down;
+	m_combo_down = combo;
+	if (m_swallow && !pad.buttons && !held)
+		m_swallow = false;
+
+	if (!m_pause.is_open())
+	{
+		if (pressed && m_video && m_video->target() && !ps5_menu_active() && !ps5_keyboard_active()
+				&& (machine().phase() >= machine_phase::RESET) && !machine().exit_pending() && (&machine().system() != &GAME_NAME(___empty)))
+			open_pause();
+	}
+	else if (pressed || ps5_menu_active())
+	{
+		close_pause(true);
+	}
+	else
+	{
+		auto const now = std::chrono::steady_clock::now().time_since_epoch();
+		ps5_pause_menu::action const action = m_pause.update(held, std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now).count()));
+		m_video->change_settings(ps5_video_settings::from_panel(m_pause.settings()));
+		switch (action)
+		{
+		case ps5_pause_menu::action::RESUME:
+			close_pause(true);
+			break;
+		case ps5_pause_menu::action::CHANGE_GAME:
+		case ps5_pause_menu::action::LEAVE:
+			m_session.next = (action == ps5_pause_menu::action::LEAVE) ? ps5_session::wish::QUIT : ps5_session::wish::LIST;
+			m_session.rom = machine().system().name;
+			ps5_log("ProsperoArcade: pause menu: leaving %s for %s\n", m_session.rom.c_str(), (action == ps5_pause_menu::action::LEAVE) ? "good" : "another game");
+			close_pause(false);
+			machine().schedule_exit();
+			break;
+		default:
+			break;
+		}
+	}
+	s_pause_active = m_pause.is_open() || m_swallow;
 }
 
 
@@ -702,13 +807,15 @@ void ps5_osd_interface::output_callback(osd_output_channel channel, const util::
 namespace {
 
 // MAME's options and interface are made anew for every start
-int run_mame(std::vector<std::string> args)
+int run_mame(std::vector<std::string> args, ps5_session &session)
 {
 	g_errors.clear();
+	session.next = ps5_session::wish::NONE;
+	session.own_list = args.size() == 1;
 	try
 	{
 		ps5_options options;
-		ps5_osd_interface osd(options);
+		ps5_osd_interface osd(options, session);
 		osd.register_options();
 		return emulator_info::start_frontend(options, osd, args);
 	}
@@ -733,9 +840,10 @@ std::vector<std::string> split_paths(std::string const &paths)
 
 
 // the frontend and the games started from it, until the user quits
-int run_frontend(std::string const &program)
+int run_frontend(std::string const &program, ps5_session &session)
 {
 	std::unique_ptr<ps5_frontend> frontend;
+	std::string rom = session.rom;      // where the list starts
 	for (;;)
 	{
 		// read again every time: MAME's menu may have changed mame.ini
@@ -744,24 +852,25 @@ int run_frontend(std::string const &program)
 		if (options.read_config())
 			mame_options::parse_standard_inis(options, complaints);
 		if (!options.frontend())
-			return run_mame({ program });
+			return run_mame({ program }, session);
 
 		if (!frontend)
 			frontend = std::make_unique<ps5_frontend>(g_home, options.italian(), options.artwork());
-		std::string rom;
 		switch (frontend->run(split_paths(options.media_path()), options.video(), rom))
 		{
 		case front_ui::action::LAUNCH:
 			{
 				ps5_log("ProsperoArcade: frontend: starting %s\n", rom.c_str());
-				int const result = run_mame({ program, rom });
+				int const result = run_mame({ program, rom }, session);
 				ps5_log("ProsperoArcade: frontend: back from %s (%d)\n", rom.c_str(), result);
 				if (result)
 					frontend->report_failure(rom, g_errors);
+				else if (session.next == ps5_session::wish::QUIT)
+					return EMU_ERR_NONE;
 			}
 			break;
 		case front_ui::action::MAME_MENU:
-			run_mame({ program });
+			run_mame({ program }, session);
 			break;
 		default:
 			return EMU_ERR_NONE;
@@ -802,14 +911,21 @@ int main(int argc, char *argv[])
 
 	// a system or options given on the command line go straight to MAME
 	int result = EMU_ERR_FATALERROR;
+	ps5_session session;
 	try
 	{
-		result = (args.size() > 1) ? run_mame(args) : run_frontend(args[0]);
+		if (args.size() > 1)
+		{
+			session.outside = true;
+			result = run_mame(args, session);
+		}
+		if ((args.size() <= 1) || (session.next == ps5_session::wish::LIST))
+			result = run_frontend(args[0], session);
 	}
 	catch (std::exception const &ex)
 	{
 		ps5_log("ProsperoArcade: the frontend failed: %s\n", ex.what());
-		result = run_mame({ args[0] });
+		result = run_mame({ args[0] }, session);
 	}
 	if (result)
 		ps5_notify("ProsperoArcade error: %s", g_errors.substr(0, 900).c_str());

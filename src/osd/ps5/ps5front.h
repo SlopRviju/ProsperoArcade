@@ -25,7 +25,8 @@ public:
 	ps5_frontend(std::string const &home, bool italian, bool download);
 
 	// lists the games found in [folders] and lets one be picked; its ROM name
-	// is left in [rom] when the answer is LAUNCH.  The video settings can be
+	// is left in [rom] when the answer is LAUNCH; one that is there already is
+	// where the list starts.  The video settings can be
 	// changed there, and are saved
 	front_ui::action run(std::vector<std::string> const &folders, ps5_video_settings video, std::string &rom);
 
@@ -34,7 +35,6 @@ public:
 
 private:
 	void save_filters();
-	void show_settings(ps5_video_settings const &video, bool uhd_display);
 
 	bool const m_italian;
 	std::string const m_folder;         // the frontend's own files

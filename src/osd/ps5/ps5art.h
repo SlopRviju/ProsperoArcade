@@ -22,6 +22,10 @@
 #include <thread>
 
 
+// a PNG file as it is, see-through parts included; null when it is not one
+std::shared_ptr<front_image const> ps5_read_picture(std::string const &path);
+
+
 class ps5_artwork : public front_cards
 {
 public:

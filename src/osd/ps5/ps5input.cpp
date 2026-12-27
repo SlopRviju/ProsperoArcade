@@ -11,7 +11,7 @@
 //    OPTIONS          start
 //    touch pad click  coin (select)
 //    L3 + R3          show/hide the MAME menu
-//    OPTIONS + touch  quit the running system
+//    OPTIONS + touch  pause menu: another game, picture, leave
 //    L2 + R2          in a menu: on-screen keyboard (ps5text.cpp)
 //
 //============================================================
@@ -174,8 +174,8 @@ void ps5_pad_device::poll(bool relative_reset)
 {
 	ScePadData data;
 	std::memset(&data, 0, sizeof(data));
-	// the on-screen keyboard reads the first player's pad itself
-	if (scePadReadState(m_handle, &data) || !data.connected || ((m_handle == s_primary_pad) && ps5_keyboard_active()))
+	// the on-screen keyboard and the pause menu read the first player's pad themselves
+	if (scePadReadState(m_handle, &data) || !data.connected || ((m_handle == s_primary_pad) && (ps5_keyboard_active() || ps5_pause_active())))
 	{
 		reset();
 		return;
@@ -183,6 +183,11 @@ void ps5_pad_device::poll(bool relative_reset)
 
 	for (unsigned i = 0; std::size(SWITCH_BITS) > i; ++i)
 		m_switches[i] = (data.buttons & SWITCH_BITS[i]) ? 0xff : 0x00;
+
+	// both together open the pause menu (ps5main.cpp): neither a start nor a
+	// coin, nor MAME's own way to leave
+	if ((m_handle == s_primary_pad) && !ps5_menu_active() && m_switches[SWITCH_OPTIONS] && m_switches[SWITCH_TOUCHPAD])
+		m_switches[SWITCH_OPTIONS] = m_switches[SWITCH_TOUCHPAD] = 0;
 
 	// sticks report 0..255 with up/left at 0, which is MAME's direction
 	m_axes[AXIS_LX] = normalize_absolute_axis(data.left_x, 0, 255);
